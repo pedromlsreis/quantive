@@ -4,6 +4,8 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { PortfolioData } from '@/lib/types';
 
+// The real client throws without its env variables, which CI doesn't set.
+vi.mock('@/integrations/supabase/client', () => ({ supabase: {} }));
 vi.mock('@/contexts/PortfolioContext', () => ({ usePortfolio: vi.fn() }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' }, checkSubscription: vi.fn() }) }));
 vi.mock('@/contexts/KeySessionContext', () => ({ useKeySession: () => ({ status: 'unlocked-encrypted' }) }));
