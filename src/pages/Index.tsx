@@ -192,7 +192,7 @@ const Index = () => {
       </>
     );
   }
-  if (!data) {
+  if (!data?.facts.length) {
     return (
       <>
         {subscribeIntentNotice}

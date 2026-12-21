@@ -42,7 +42,7 @@ const ForecastPage = () => {
   );
 
   if (isLoading) return <PageSkeleton />;
-  if (!data) return <RouteEmpty title="Forecast" sentence="A projection from your own growth rate. It needs two months of entries." />;
+  if (!data?.facts.length) return <RouteEmpty title="Forecast" sentence="A projection from your own growth rate. It needs two months of entries." />;
 
   const head = (
     <header className="q-page-head">

@@ -89,7 +89,7 @@ export function Topbar({
 
         {/* Empty states carry their own first-entry action; one primary per screen.
             "All portfolios" has nowhere to add an entry to. */}
-        {(data || isMockData) && readOnlyReason !== 'all_portfolios' && <button
+        {(data?.facts.length || data?.refSources.length || isMockData) && readOnlyReason !== 'all_portfolios' && <button
           type="button"
           className="q-btn q-btn--primary q-btn--md q-topbar-add"
           onClick={primary.onClick}

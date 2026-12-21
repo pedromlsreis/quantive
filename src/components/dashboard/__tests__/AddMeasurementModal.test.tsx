@@ -62,7 +62,8 @@ interface SetupOverrides {
 }
 
 function setup(open = true, overrides: SetupOverrides = {}) {
-  const addMeasurement = overrides.addMeasurement ?? vi.fn();
+  // True: the edit was kept.
+  const addMeasurement = overrides.addMeasurement ?? vi.fn(() => true);
   vi.mocked(useAuth).mockReturnValue({
     user: overrides.authed ? { id: 'test-user' } : null,
   } as unknown as ReturnType<typeof useAuth>);
@@ -419,6 +420,25 @@ describe('AddMeasurementModal — after saving', () => {
     fireEvent.change(document.querySelector('input[type="date"]') as HTMLInputElement, { target: { value: '2023-06-15' } });
     fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
     expect(heard).not.toHaveBeenCalled();
+    window.removeEventListener(SNAPSHOT_SAVED_EVENT, heard);
+  });
+
+  // Value: protects=an entry the portfolio refused (still loading, failed to load, read-only) stays typed in the open composer;
+  // fails_when=the composer ignores addMeasurement's answer, so it closes, clears the draft and announces a save that never happened;
+  // why_new=every other save test has the entry accepted; seam=none; no_claim=when the context refuses (PortfolioContext mocked; component only)
+  it('stays open with the typed value when the entry is refused', () => {
+    const heard = vi.fn();
+    window.addEventListener(SNAPSHOT_SAVED_EVENT, heard);
+    const { onOpenChange } = setup(true, { ...singleSourceSeed('Savings'), addMeasurement: vi.fn(() => false) });
+    const value = screen.getByLabelText(/Value for Savings/i);
+    fireEvent.change(value, { target: { value: '5500' } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(heard).not.toHaveBeenCalled();
+    expect(value).toHaveValue('5500');
+    expect(screen.getByRole('alert')).toHaveTextContent(/wasn't saved/);
+    expect(localStorage.getItem('add-measurement-draft')).toContain('5500');
+    expect(screen.getByRole('button', { name: /save entry/i })).toBeEnabled();
     window.removeEventListener(SNAPSHOT_SAVED_EVENT, heard);
   });
 });

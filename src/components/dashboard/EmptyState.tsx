@@ -56,9 +56,10 @@ function useImport() {
 }
 
 function TryDemo() {
-  const { loadMockData, activePortfolioId } = usePortfolio();
-  // Demo data would stand in for an extra portfolio's real entries.
-  if (activePortfolioId !== PERSONAL_PORTFOLIO_ID) return null;
+  const { data, loadMockData, activePortfolioId } = usePortfolio();
+  // Demo data would stand in for an extra portfolio's real entries, or for
+  // goals already set, which the first real entry would then replace.
+  if (activePortfolioId !== PERSONAL_PORTFOLIO_ID || data) return null;
   return (
     <button
       type="button"

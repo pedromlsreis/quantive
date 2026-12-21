@@ -205,6 +205,23 @@ describe('PortfolioContext — goals CRUD', () => {
     expect(parsed.goals[0].targetCurrency).toBe('USD');
   });
 
+  // Value: protects=a guest's goal saved before any entry is still there after a reload, as the Goals page says it is;
+  // fails_when=the reload treats a cache without entries as stale and deletes it;
+  // why_new=the round-trip test above checks what is written, not that a reload keeps it; seam=none; no_claim=none beyond protects (jsdom localStorage; unit only)
+  it('keeps a goal set before any entry when a guest reloads', async () => {
+    const first = renderHook(() => usePortfolio(), { wrapper });
+    await act(async () => { await Promise.resolve(); });
+    act(() => {
+      first.result.current.addGoal({ name: 'Persisted', targetAmount: 10_000, targetCurrency: 'EUR', targetDate: '2030-06-30' });
+    });
+    first.unmount();
+
+    const { result } = renderHook(() => usePortfolio(), { wrapper });
+    await waitFor(() => expect(result.current.goals.map((g) => g.name)).toEqual(['Persisted']));
+    act(() => { result.current.addMeasurement([{ name: 'Cash', value: 5, currency: 'EUR' }]); });
+    expect(JSON.parse(localStorage.getItem('portfolio-data')!).goals).toHaveLength(1);
+  });
+
   it('treats legacy snapshots without a goals field as []', async () => {
     // Seed a legacy blob (no goals key) before mounting the provider.
     localStorage.setItem(

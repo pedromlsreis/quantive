@@ -244,14 +244,21 @@ function normalisePortfolio(raw: Partial<RawCloudPortfolio>, context: string): {
   };
 }
 
-/** An extra portfolio's content, or null while it is still empty (the dashboard then shows its first-entry state). */
-function extraPortfolioData(content: Record<string, unknown>): PortfolioData | null {
-  const { data } = normalisePortfolio(content as Partial<RawCloudPortfolio>, 'portfolio-load');
+/** Null when a portfolio holds nothing at all. Goals and sources count: they can exist without entries, and a save writes the whole portfolio. */
+function nullIfEmpty(data: PortfolioData): PortfolioData | null {
   const empty = data.facts.length === 0 && data.refSources.length === 0 && data.goals.length === 0;
   return empty ? null : data;
 }
 
+/** An extra portfolio's content, or null while it is still empty. */
+function extraPortfolioData(content: Record<string, unknown>): PortfolioData | null {
+  return nullIfEmpty(normalisePortfolio(content as Partial<RawCloudPortfolio>, 'portfolio-load').data);
+}
+
 export type SyncStatus = 'idle' | 'syncing' | 'error' | 'synced';
+
+/** `refused`: the portfolio took no edit at all (read-only, still loading, or failed to load), as opposed to one that changed nothing. */
+type EditResult = OpResult & { refused?: true };
 
 interface PortfolioContextType {
   data: PortfolioData | null;
@@ -266,7 +273,8 @@ interface PortfolioContextType {
   loadFile: (file: File) => Promise<void>;
   loadMockData: () => void;
   clearData: () => void;
-  addMeasurement: (entries: NewEntry[], opts?: { date?: Date }) => void;
+  /** False when the portfolio refused the entry (a toast says why), so the caller keeps what was typed. */
+  addMeasurement: (entries: NewEntry[], opts?: { date?: Date }) => boolean;
   /**
    * Patch the value and/or currency of a single measurement, identified by
    * its (date, idSource) composite key. Idempotent: if no matching fact
@@ -314,10 +322,10 @@ interface PortfolioContextType {
    * the legacy blob has no `goals` field.
    */
   goals: Goal[];
-  /** Persist a new goal. Generates the id and createdAt. */
-  addGoal: (input: { name: string; targetAmount: number; targetCurrency: CurrencyCode; targetDate: string }) => Goal;
-  /** Patch an existing goal in place (e.g. rename, retarget). Silently no-ops if the id is unknown. */
-  updateGoal: (id: string, patch: GoalPatch) => void;
+  /** Persist a new goal. Generates the id and createdAt. Null when the portfolio refused it (a toast says why). */
+  addGoal: (input: { name: string; targetAmount: number; targetCurrency: CurrencyCode; targetDate: string }) => Goal | null;
+  /** Patch an existing goal in place (e.g. rename, retarget). Silently no-ops if the id is unknown. False when the portfolio refused it (a toast says why). */
+  updateGoal: (id: string, patch: GoalPatch) => boolean;
   /** Soft-delete: stamps `archivedAt`. Archived goals don't surface on the goals page but stay in the blob. */
   archiveGoal: (id: string) => void;
   /**
@@ -805,7 +813,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   // Fetch and decode the personal snapshot, once this tab's queued writes to it
   // have landed, so an entry saved just before a switch shows; when the newest
   // save failed, its unsaved copy instead. null when there is none or when it
-  // holds no valid facts. Throws when the read fails or the snapshot can't be
+  // holds nothing. Throws when the read fails or the snapshot can't be
   // decrypted (a toast says so): neither is an empty portfolio, and an edit
   // over either would overwrite the stored history. A lock during the read
   // throws PortfolioLockedError instead, with no toast: the key is gone, which
@@ -852,11 +860,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         id: 'cloud-date-warning',
       });
     }
-    if (validData.facts.length === 0) {
-      console.debug('[cloud-load] No valid facts after date validation — skipping cloud data');
-      return null;
-    }
-    return validData;
+    return nullIfEmpty(validData);
   }, [getDataKey, adoptStoredShares]);
 
   // The personal part of "All portfolios". A failed read keeps what this tab
@@ -1805,17 +1809,17 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
           console.debug(`[local-cache] Skipped ${skipped}/${parsed.facts.length} facts with invalid dates`);
         }
 
-        if (validFacts.length > 0) {
-          const validData: PortfolioData = {
-            ...parsed,
-            facts: validFacts,
-            goals: coerceGoals(parsed.goals),
-          };
+        const validData = nullIfEmpty({
+          ...parsed,
+          facts: validFacts,
+          goals: coerceGoals(parsed.goals),
+        });
+        if (validData) {
           commitData(validData);
           setIsMockData(false);
           setDefaultDateRange(validData);
         } else {
-          // All dates were invalid — clear stale cache
+          // Nothing usable left — clear stale cache
           localStorage.removeItem(STORAGE_KEY);
           localStorage.removeItem(MOCK_FLAG_KEY);
         }
@@ -1832,14 +1836,15 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   // someone else saved first. Otherwise it applies to what's on screen and
   // the personal path saves the result: guests to localStorage, signed-in
   // users to the cloud.
-  const mutate = useCallback((op: PortfolioOp, opts: { replacingDemo?: boolean } = {}): OpResult => {
+  const mutate = useCallback((op: PortfolioOp, opts: { replacingDemo?: boolean } = {}): EditResult => {
     const portfolioId = activePortfolioIdRef.current;
+    const refused: EditResult = { data: dataRef.current, changed: false, refused: true };
     if (user && portfolioId !== PERSONAL_PORTFOLIO_ID) {
-      if (refuseReadOnly(portfolioId)) return { data: dataRef.current, changed: false };
+      if (refuseReadOnly(portfolioId)) return refused;
       const sync = syncsRef.current.get(portfolioId);
       if (!sync) {
         toast.error("Couldn't save this change. Open the portfolio again and retry.");
-        return { data: dataRef.current, changed: false };
+        return refused;
       }
       const result = sync.apply(op);
       if (result.rejection) toast.error(result.rejection);
@@ -1848,12 +1853,12 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     }
     if (user && personalLoadFailedRef.current) {
       toast.error(PERSONAL_LOAD_FAILED_MESSAGE, { id: 'personal-load-failed' });
-      return { data: dataRef.current, changed: false };
+      return refused;
     }
     // Still loading: the save would replace the history the load is reading.
     if (user && !personalShownRef.current) {
       toast.info('Your personal portfolio is still loading. Try again in a moment.', { id: 'personal-loading' });
-      return { data: dataRef.current, changed: false };
+      return refused;
     }
 
     // Demo data is replaced, not added to.
@@ -1876,10 +1881,12 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       // exceljs (~700 KB) is heavy — load it only when a user actually drops a spreadsheet.
       const { parsePortfolioExcel } = await import('@/lib/dataProcessor');
       const parsed = await parsePortfolioExcel(buffer);
+      // A spreadsheet carries no goals, so the ones already set stay.
+      const imported = { ...parsed, goals: dataRef.current?.goals ?? [] };
       // Guests keep a local cache for offline-first reload; authed users go
       // cloud-only (encryption.md §8.6). mutate handles both.
       // Refused in a read-only portfolio (the toast says why).
-      if (!mutate({ type: 'replaceAll', data: parsed }).changed) return;
+      if (!mutate({ type: 'replaceAll', data: imported }).changed) return;
       setIsMockData(false);
       setDefaultDateRange(parsed);
       analytics.fileUploaded({ rowCount: parsed.facts.length, sourceCount: parsed.refSources.length });
@@ -1928,8 +1935,8 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   const addMeasurement = useCallback((
     entries: NewEntry[],
     opts?: { date?: Date },
-  ) => {
-    if (entries.length === 0) return;
+  ): boolean => {
+    if (entries.length === 0) return true;
     const clean = entries.map(e => ({ ...e, name: sanitizeSourceName(e.name).value })).filter(e => e.name.length > 0);
 
     // Default to today; callers may pass a back-dated value for spreadsheet
@@ -1942,10 +1949,11 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     if (date.getTime() > todayMidnight.getTime()) date.setTime(todayMidnight.getTime());
 
     const result = mutate({ type: 'addEntries', date, entries: clean }, { replacingDemo: isMockData });
-    if (!result.changed) return;
+    if (!result.changed) return !result.refused;
     if (isMockData) setIsMockData(false);
     if (result.data) setDefaultDateRange(result.data);
     analytics.measurementAdded({ count: clean.length });
+    return true;
   }, [isMockData, mutate, setDefaultDateRange]);
 
   const updateRefSource = useCallback((
@@ -2034,7 +2042,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   // every goal edit is an op like any other.
 
   const addGoal = useCallback(
-    (input: { name: string; targetAmount: number; targetCurrency: CurrencyCode; targetDate: string }): Goal => {
+    (input: { name: string; targetAmount: number; targetCurrency: CurrencyCode; targetDate: string }): Goal | null => {
       const goal: Goal = {
         id: crypto.randomUUID(),
         name: input.name.trim(),
@@ -2045,7 +2053,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       };
       // With no portfolio yet the op starts an empty one, so the goal still
       // has a home; goals don't need entries to exist.
-      mutate({ type: 'addGoal', goal });
+      if (mutate({ type: 'addGoal', goal }).refused) return null;
       analytics.goalCreated();
       return goal;
     },
@@ -2053,9 +2061,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateGoal = useCallback(
-    (id: string, patch: GoalPatch) => {
-      mutate({ type: 'updateGoal', id, patch });
-    },
+    (id: string, patch: GoalPatch): boolean => !mutate({ type: 'updateGoal', id, patch }).refused,
     [mutate],
   );
 

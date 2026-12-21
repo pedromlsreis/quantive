@@ -14,7 +14,7 @@ const PerformancePage = () => {
   const { data, isLoading } = usePortfolio();
 
   if (isLoading) return <PageSkeleton />;
-  if (!data) return <RouteEmpty title="Performance" sentence="Monthly change, drawdowns and a comparison with EU inflation and the S&P 500. It needs two months of entries." />;
+  if (!data?.facts.length) return <RouteEmpty title="Performance" sentence="Monthly change, drawdowns and a comparison with EU inflation and the S&P 500. It needs two months of entries." />;
 
   return (
     <div>

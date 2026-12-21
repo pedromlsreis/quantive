@@ -703,7 +703,7 @@ No key, AAD or `enc_version` changes.
 3. portfolio = JSON.parse(plaintext)
 ```
 
-While a load that opens Personal is still running, and when step 1 fails or step 2 throws, Personal refuses edits until a load succeeds: the next save writes the whole snapshot, so one entry made over a view that couldn't load would replace the stored history. A load that finds no row is an empty portfolio, not a failure. Only the current load that opens Personal decides. A load a newer one overtook changes nothing, and so does one whose read raced a new entry. A failed reload over a Personal already on screen keeps that copy, and it stays editable. A lock while a load runs isn't a failure: the key step 2 needs is gone, so the load stops without a message and the unlock runs it again.
+While a load that opens Personal is still running, and when step 1 fails or step 2 throws, Personal refuses edits until a load succeeds: the next save writes the whole snapshot, so one entry made over a view that couldn't load would replace the stored history. A load that finds no row is an empty portfolio, not a failure. A snapshot with goals or sources but no entries isn't empty: it loads as stored, so the first entry's save keeps them. Only the current load that opens Personal decides. A load a newer one overtook changes nothing, and so does one whose read raced a new entry. A failed reload over a Personal already on screen keeps that copy, and it stays editable. A lock while a load runs isn't a failure: the key step 2 needs is gone, so the load stops without a message and the unlock runs it again.
 
 ### 9.3 Save and load an extra portfolio
 

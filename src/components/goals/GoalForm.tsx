@@ -13,12 +13,13 @@ interface GoalFormProps {
   /** When provided, the form prefills + saves via updateGoal; otherwise addGoal. */
   goal: Goal | null;
   onClose: () => void;
+  /** Returns false when the goal wasn't kept: the form stays open with what was typed. */
   onSubmit: (input: {
     name: string;
     targetAmount: number;
     targetCurrency: CurrencyCode;
     targetDate: string;
-  }) => void;
+  }) => boolean;
 }
 
 function isoDateInputToday(): string {
@@ -102,7 +103,9 @@ export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
       setError('Pick a target date after today.');
       return;
     }
-    onSubmit({ name: trimmed, targetAmount: parsed, targetCurrency: currency, targetDate });
+    if (!onSubmit({ name: trimmed, targetAmount: parsed, targetCurrency: currency, targetDate })) {
+      setError("This goal wasn't saved. It's still here, so you can try again.");
+    }
   };
 
   if (!open) return null;

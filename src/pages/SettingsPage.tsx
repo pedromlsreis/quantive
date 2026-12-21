@@ -57,7 +57,7 @@ export default function SettingsPage() {
     allPortfolios,
   });
   // A data export restores entries; "All portfolios" has none of its own. Its PDF report is fine.
-  const canExportData = !!data && !allPortfolios;
+  const canExportData = !!data?.facts.length && !allPortfolios;
   const currentPlan = resolvePlanForStatus(subscription);
   // The plan this account pays for, which can differ from currentPlan (the
   // Family beta, or Pro through a partner's Family plan).

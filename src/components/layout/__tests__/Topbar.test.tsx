@@ -51,7 +51,7 @@ function setup({
   user = null,
   isMockData = false,
   privacyMode = false,
-  data = {},
+  data = { facts: [{}], refSources: [] },
   readOnlyReason = null,
 }: { user?: AuthShape['user']; isMockData?: boolean; privacyMode?: boolean; data?: object | null; readOnlyReason?: ReadOnlyReason | null } = {}) {
   const setPrivacyMode = vi.fn();
@@ -144,6 +144,14 @@ describe('Topbar — right-aligned action cluster', () => {
 
   it('leaves the first entry to the empty state: no topbar primary without data', () => {
     setup({ data: null });
+    expect(document.querySelector('.q-topbar-add')).toBeNull();
+  });
+
+  // Value: protects=one primary action per screen when only a goal is stored and each page shows its first-entry state;
+  // fails_when=the Topbar shows Add entry for any stored content, beside the page's own Add your first entry;
+  // why_new=the test above has nothing stored at all; seam=none; no_claim=the pages' own states (noEntries.test.tsx; component only)
+  it('leaves the first entry to the empty state when only a goal is stored', () => {
+    setup({ data: { facts: [], refSources: [], goals: [{}] } });
     expect(document.querySelector('.q-topbar-add')).toBeNull();
   });
 

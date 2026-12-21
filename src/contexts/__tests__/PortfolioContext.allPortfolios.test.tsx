@@ -115,6 +115,7 @@ import {
   type LoadedPortfolio,
 } from '@/lib/portfolios';
 import { removeMember } from '@/lib/portfolioSharing';
+import { buildPortfolioWorkbook } from '@/lib/exporter';
 import { PortfolioProvider, usePortfolio } from '@/contexts/PortfolioContext';
 
 const wrapper = ({ children }: { children: React.ReactNode }) => <PortfolioProvider>{children}</PortfolioProvider>;
@@ -1638,5 +1639,95 @@ describe('a lock or an account change while a key is made or used', () => {
     const [, { meta, portfolioKey }] = vi.mocked(savePortfolio).mock.calls.at(-1)!;
     expect(meta.keyEpoch).toBe(2);
     expect(portfolioKey).toBe(newKey);
+  });
+});
+
+const HOUSE_GOAL = { id: 'g1', name: 'House deposit', targetAmount: 50_000, targetCurrency: 'EUR', targetDate: '2030-01-01', createdAt: '2026-01-01T00:00:00.000Z' };
+
+describe('Personal with a goal but no entries', () => {
+  const goalNames = () => (db.personal?.goals as { name: string }[]).map((g) => g.name);
+
+  beforeEach(() => {
+    db.personal = { facts: [], refSources: [], goals: [HOUSE_GOAL] };
+  });
+
+  // Value: protects=a goal saved before the first entry shows after a reload and survives the first entry's save;
+  // fails_when=a snapshot with no entries loads as an empty Personal, so the goal disappears and the next save replaces it;
+  // why_new=every other load test stores at least one entry or no row at all; seam=none; no_claim=encryption of the blob (decode and upsert mocked; unit only)
+  it('shows the goal after a reload and keeps it when the first entry is saved', async () => {
+    const { result } = await openPersonal();
+    expect(result.current.goals.map((g) => g.name)).toEqual(['House deposit']);
+    await act(async () => { result.current.addMeasurement([{ name: 'Savings', value: 100, currency: 'EUR' }]); });
+    await waitFor(() => expect(upsertEncryptedSnapshot).toHaveBeenCalledTimes(1));
+    expect(storedValues()).toEqual([100]);
+    expect(goalNames()).toEqual(['House deposit']);
+  });
+
+  // Value: protects=importing a spreadsheet as the first entries keeps goals already set, since a spreadsheet carries none;
+  // fails_when=loadFile saves the parsed file as it is, with its empty goals list;
+  // why_new=the import test in PortfolioContext.portfolios covers a refused import only; seam=none; no_claim=encryption of the blob (decode and upsert mocked; unit only)
+  it('keeps the goal when the first entries come from a spreadsheet', async () => {
+    const { result } = await openPersonal();
+    const buffer = await buildPortfolioWorkbook({
+      facts: [{ date: new Date(2026, 1, 1), idSource: 'Imported', sourceVl: 70, currency: 'EUR' }],
+      refSources: [{ idSource: 'Imported', volatType: 'Non-volatile', transferableInDays: true }],
+      goals: [],
+    });
+    const file = { name: 'balances.xlsx', arrayBuffer: async () => buffer } as unknown as File;
+    await act(async () => { await result.current.loadFile(file); });
+    await waitFor(() => expect(upsertEncryptedSnapshot).toHaveBeenCalledTimes(1));
+    expect(storedValues()).toEqual([70]);
+    expect(goalNames()).toEqual(['House deposit']);
+  });
+});
+
+describe('Edits that report whether they were kept', () => {
+  const goalInput = { name: 'House deposit', targetAmount: 50_000, targetCurrency: 'EUR' as const, targetDate: '2030-01-01' };
+
+  // Value: protects=a form can tell a refused edit from a saved one, so it keeps what was typed;
+  // fails_when=addMeasurement, addGoal or updateGoal reports a refused edit the same way as a saved one, or a refused goal counts as created in analytics;
+  // why_new=the refusal tests above check the toast and the store, not what the caller is told; seam=none; no_claim=how the forms react (their own component tests)
+  it('reports entries and goals refused while Personal is still loading', async () => {
+    const slowRead = deferred();
+    db.hold = slowRead.promise;
+    const { result } = renderHook(() => usePortfolio(), { wrapper });
+    await waitFor(() => expect(db.reads).toBe(1));
+    let entry: unknown;
+    let goal: unknown;
+    let patched: unknown;
+    act(() => {
+      entry = result.current.addMeasurement([{ name: 'Cash', value: 5, currency: 'EUR' }]);
+      goal = result.current.addGoal(goalInput);
+      patched = result.current.updateGoal('g1', { name: 'Renamed' });
+    });
+    expect([entry, goal, patched]).toEqual([false, null, false]);
+    expect(analytics.goalCreated ?? vi.fn()).not.toHaveBeenCalled();
+    await act(async () => { slowRead.resolve(); });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+  });
+
+  it('reports entries and goals refused in a read-only view', async () => {
+    const { result } = await openAll();
+    let entry: unknown;
+    let goal: unknown;
+    act(() => {
+      entry = result.current.addMeasurement([{ name: 'Savings', value: 150, currency: 'EUR' }]);
+      goal = result.current.addGoal(goalInput);
+    });
+    expect([entry, goal]).toEqual([false, null]);
+  });
+
+  // Value: protects=saving an entry identical to the stored one counts as kept, so the composer closes as it always has;
+  // fails_when=addMeasurement reports op.changed instead of whether the edit was refused;
+  // why_new=save-moment.spec covers it end to end only; seam=none; no_claim=none beyond protects (upsert mocked; unit only)
+  it('reports a saved entry and an identical one as kept', async () => {
+    const { result } = await openPersonal();
+    const save = () => result.current.addMeasurement([{ name: 'Savings', value: 150, currency: 'EUR' }]);
+    let first: unknown;
+    let again: unknown;
+    act(() => { first = save(); });
+    act(() => { again = save(); });
+    expect([first, again]).toEqual([true, true]);
+    await waitFor(() => expect(upsertEncryptedSnapshot).toHaveBeenCalledTimes(1));
   });
 });

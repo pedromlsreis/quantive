@@ -447,8 +447,9 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       payload.push({ ...p, name: cleanName });
     }
 
-    if (isBackfill) addMeasurement(payload, { date: measurementDate });
-    else addMeasurement(payload);
+    const kept = isBackfill ? addMeasurement(payload, { date: measurementDate }) : addMeasurement(payload);
+    // The toast says why; it sits outside this dialog, so say it here too.
+    if (!kept) return fail("This entry wasn't saved. It's still here, so you can try again.");
     if (newSourceCount > 0) analytics.sourceCreated({ count: newSourceCount });
     try { localStorage.removeItem(STORAGE_KEY_ENTRIES); } catch { /* private mode */ }
 

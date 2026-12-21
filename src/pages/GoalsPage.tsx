@@ -49,11 +49,12 @@ const GoalsPage = () => {
     setFormOpen(true);
   };
 
-  const handleSubmit = (input: { name: string; targetAmount: number; targetCurrency: CurrencyCode; targetDate: string }) => {
+  const handleSubmit = (input: { name: string; targetAmount: number; targetCurrency: CurrencyCode; targetDate: string }): boolean => {
     if (editingGoal) {
-      updateGoal(editingGoal.id, input);
+      if (!updateGoal(editingGoal.id, input)) return false;
     } else {
       const created = addGoal(input);
+      if (!created) return false;
       // Best-effort completion event, for goals already reached when created.
       if (currentNetWorth !== null && created.targetCurrency === f.currency.code && currentNetWorth >= created.targetAmount) {
         analytics.goalCompleted();
@@ -61,6 +62,7 @@ const GoalsPage = () => {
     }
     setFormOpen(false);
     setEditingGoal(null);
+    return true;
   };
 
   const handleArchive = (goal: Goal) => {

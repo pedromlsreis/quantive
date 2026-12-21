@@ -182,7 +182,8 @@ const SourcesPage = () => {
   }, [data, lastEntryBySource, last12, latestSnapshot, filter, hideStopped]);
 
   if (isLoading) return <PageSkeleton />;
-  if (!data) return <RouteEmpty title="Sources" sentence="The accounts you track, with their latest value and currency." />;
+  // A source can outlive its entries, and an import can bring entries without source details.
+  if (!data?.facts.length && !data?.refSources.length) return <RouteEmpty title="Sources" sentence="The accounts you track, with their latest value and currency." />;
 
   const total = data.refSources.length;
   const meta = hideStopped && stoppedCount > 0
