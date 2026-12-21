@@ -86,6 +86,9 @@ jobs:
         if: steps.changed.outputs.result == 'dirty'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The steps above already ran these gates. The pre-push hook would also
+          # run E2E, which this runner has no browsers or test accounts for.
+          HUSKY: '0'
         run: |
           set -euo pipefail
           BRANCH="chore/npm-audit-fix"
@@ -95,7 +98,9 @@ jobs:
           git checkout -B "$BRANCH"
           git add package.json package-lock.json
           git commit -m "chore(deps): npm audit fix (non-breaking)"
-          git push --force-with-lease origin "$BRANCH"
+          # Only this job writes the branch. --force-with-lease is rejected once
+          # it exists: checkout fetches main alone, so there is no lease to check.
+          git push --force origin "$BRANCH"
 
           # Remaining advisories (the breaking ones we did NOT touch) go in the
           # body so the reviewer sees what's still outstanding.
