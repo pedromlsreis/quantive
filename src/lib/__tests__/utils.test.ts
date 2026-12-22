@@ -128,10 +128,19 @@ describe('parseLocalizedNumber', () => {
   });
 
   // Value: protects=a debt carried into a new entry can be saved in every number format;
-  // fails_when=a locale writes its minus as U+2212, which the parser then refuses;
+  // fails_when=a form shows it with a minus, digits or marks of the locale's own that the parser refuses;
   // why_new=the test above types an ASCII hyphen; seam=none; no_claim=none
-  it.each(['sv-SE', 'nb-NO', 'fi-FI', 'de-DE', 'en-GB'])('reads back a negative value written for %s', (locale) => {
+  it.each(['sv-SE', 'nb-NO', 'fi-FI', 'de-DE', 'en-GB', 'mr-IN', 'fa-IR', 'ar-EG', 'he-IL', 'ur-PK'])('reads back a negative value written for %s', (locale) => {
     expect(ok(toEditable(-250000.5, locale))).toBe(-250000.5);
+  });
+
+  it('accepts a minus sign pasted as U+2212', () => {
+    expect(ok('\u2212250000,5')).toBe(-250000.5);
+  });
+
+  it("writes the locale's own decimal separator", () => {
+    expect(toEditable(1234.5, 'de-DE')).toBe('1234,5');
+    expect(toEditable(1234.5, 'en-GB')).toBe('1234.5');
   });
 
   it('rejects letters and currency symbols — currency belongs in the picker', () => {
