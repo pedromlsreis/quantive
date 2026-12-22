@@ -101,6 +101,17 @@ describe('supabaseFetch', () => {
     expect(answersNothing).not.toHaveBeenCalled();
   });
 
+  // Value: protects=the refusal above survives a client that leaves the header out, or passes a Request, once supabase-js changes;
+  // fails_when=only the public key in the header counts as signed out;
+  // why_new=the installed client always sends a URL and a header; seam=fetch stubbed; no_claim=none
+  it.each([
+    ['without the header', () => supabaseFetch('https://example.supabase.co/rest/v1/portfolio_snapshots', { headers: { apikey: 'key' } })],
+    ['as a Request', () => supabaseFetch(new Request('https://example.supabase.co/rest/v1/portfolio_snapshots', { headers: { apikey: 'key', Authorization: 'Bearer key' } }))],
+  ])('refuses one sent %s', async (_what, request) => {
+    vi.stubGlobal('fetch', async () => new Response('[]', { status: 200 }));
+    await expect(request()).rejects.toThrow(/signed in/);
+  });
+
   it('still reads the public benchmarks without one', async () => {
     vi.stubGlobal('fetch', async () => new Response('[{"value":1}]', { status: 200 }));
     expect(await signedOut.from('benchmarks').select()).toMatchObject({ data: [{ value: 1 }], error: null });
