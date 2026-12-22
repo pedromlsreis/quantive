@@ -77,6 +77,7 @@ Pages are lazy-loaded. Errors use a route-scoped boundary (resets on navigation)
 
 - **Migrations are forward-only** (`supabase/migrations/`): once committed a file never changes; new changes get a new timestamped file.
 - **RLS on every user-data table** — a new table needs `ENABLE ROW LEVEL SECURITY` plus at least a SELECT policy keyed by `auth.uid()`.
+- **A table guests read goes in `PUBLIC_TABLES`** ([src/lib/supabaseFetch.ts](src/lib/supabaseFetch.ts)). Every other database request without a sign-in is refused: RLS would answer it with no rows, which passes for an empty portfolio (encryption.md §9.2).
 - **Service-role key only in edge functions**, never the client bundle. If something seems to need it client-side, the answer is almost always an edge function.
 - Edge functions (`supabase/functions/`, Deno) cover Stripe webhook/checkout/portal, subscription checks, FX ingest, benchmark ingest, account deletion, reminders, welcome email, feedback, and the "Keep me posted" email list (`email-signup` emails a double opt-in link to `/email-updates`, which confirms or unsubscribes through `email-list`). Local stack: `npx supabase start`.
 
