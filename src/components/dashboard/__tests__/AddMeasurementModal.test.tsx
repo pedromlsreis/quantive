@@ -264,7 +264,7 @@ describe('AddMeasurementModal — number parsing', () => {
   // Value: protects=a mistyped value stops the save and is named, instead of dropping its source from the entry;
   // fails_when=a row that doesn't parse is skipped like a blank one while the other rows save;
   // why_new=the version this replaces had a single row, so nothing else could save; seam=none; no_claim=which texts parse (utils.test.ts)
-  it("refuses a value it can't read, and names the source", () => {
+  it("refuses a value it can't read, and names the source", async () => {
     const { addMeasurement } = setup(true, {
       data: {
         facts: [
@@ -279,8 +279,14 @@ describe('AddMeasurementModal — number parsing', () => {
     fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
     expect(screen.getByRole('alert')).toHaveTextContent(/^Savings: "52oo"/);
     expect(addMeasurement).not.toHaveBeenCalled();
+    expect(savings).toBeInvalid();
+    expect(savings).toHaveAccessibleDescription(/^Savings: "52oo"/);
+    expect(screen.getByLabelText('Value for Cash')).toBeValid();
+    expect(screen.getByTestId('composer-count')).toHaveTextContent('1 changed, 1 unchanged');
+    await waitFor(() => expect(savings).toHaveFocus());
 
     fireEvent.change(savings, { target: { value: '5200' } });
+    expect(savings).toBeValid();
     fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
     expect(addMeasurement.mock.calls[0][0]).toMatchObject([{ name: 'Savings', value: 5200 }, { name: 'Cash', value: 300 }]);
   });
@@ -705,6 +711,41 @@ describe('AddMeasurementModal — sources that load after it opened', () => {
       expect.objectContaining({ name: 'Savings', value: 5000 }),
       expect.objectContaining({ name: 'Brokerage', value: 900 }),
     ]);
+  });
+
+  // Value: protects=a balance isn't counted twice when a source typed before the portfolio loaded turns out to exist, spelt with other capitals, stopped or not;
+  // fails_when=the save compares names exactly, so "savings" and "Savings" both go in, or the stopped one gets a double;
+  // why_new=the name check in the new-source form ran before the source was there; seam=none; no_claim=when the context refuses or loads (PortfolioContext mocked; component only)
+  it.each([['active', false], ['stopped', true]])('refuses a new source that turns out to be an %s one', (_what, isPaused) => {
+    const { rerender, onOpenChange } = setup(true, { data: null, authed: true, addMeasurement: vi.fn(() => false) });
+    fireEvent.change(screen.getByPlaceholderText('e.g. Savings account'), { target: { value: 'savings' } });
+    fireEvent.change(screen.getByPlaceholderText('0'), { target: { value: '900' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add source' }));
+
+    const seed = singleSourceSeed('Savings');
+    const addMeasurement = vi.fn(() => true);
+    vi.mocked(usePortfolio).mockReturnValue({
+      ...seed, data: { ...seed.data, refSources: [{ ...seed.data.refSources[0], isPaused }] }, addMeasurement,
+    } as unknown as ReturnType<typeof usePortfolio>);
+    rerender(<AddMeasurementModal open={true} onOpenChange={onOpenChange} />);
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/"savings" already exists/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove savings' }));
+    if (isPaused) return;
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement).toHaveBeenCalledWith([expect.objectContaining({ name: 'Savings', value: 5000 })]);
+  });
+
+  // Value: protects=a portfolio whose own sources differ only in capitals can still be updated;
+  // fails_when=the check above also compares existing sources with each other;
+  // why_new=no other seed has such a pair, which a spreadsheet can bring; seam=none; no_claim=none
+  it('saves two existing sources that differ only in capitals', () => {
+    const fact = (idSource: string, sourceVl: number) => ({ date: new Date(2024, 0, 1), idSource, sourceVl, currency: 'EUR' });
+    const { addMeasurement } = setup(true, { data: { facts: [fact('Savings', 5000), fact('savings', 40)], refSources: [] } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement.mock.calls[0][0]).toMatchObject([{ name: 'Savings', value: 5000 }, { name: 'savings', value: 40 }]);
   });
 
   // Value: protects=a value typed or cleared on purpose is never put back when the portfolio refreshes under the open composer;

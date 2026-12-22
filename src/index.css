@@ -1589,6 +1589,7 @@ html.privacy-mode .q-roll-ch.is-new { animation: none; }
   border: 1px solid var(--border-strong-raw); border-radius: var(--r-control); background: var(--bg);
 }
 .q-src-row-input:focus-within { border-color: var(--accent-raw); outline: 2px solid var(--accent-raw); outline-offset: 1px; }
+.q-src-row-input:has(input[aria-invalid='true']) { border-color: var(--negative); }
 .q-src-row-input input {
   flex: 1; width: 100%; min-width: 0; padding: 0;
   border: 0; outline: 0; background: transparent;

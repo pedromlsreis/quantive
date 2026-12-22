@@ -6,7 +6,8 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useModalLayer } from '@/hooks/useModalLayer';
 import { useCurrency, type CurrencyCode } from '@/contexts/CurrencyContext';
 import { CURRENCIES, CURRENCY_CODES } from '@/lib/currencies';
-import { parseLocalizedNumber } from '@/lib/utils';
+import { useFormat } from '@/hooks/useFormat';
+import { parseLocalizedNumber, toEditable } from '@/lib/utils';
 
 interface GoalFormProps {
   open: boolean;
@@ -50,6 +51,7 @@ function tomorrowIso(): string {
 
 export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
   const { currency: displayCurrency } = useCurrency();
+  const { locale } = useFormat().ctx;
   const trapRef = useFocusTrap<HTMLDivElement>(open, {
     initialFocus: () => document.getElementById('goal-name'),
   });
@@ -64,7 +66,7 @@ export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
     if (!open) return;
     if (goal) {
       setName(goal.name);
-      setAmount(String(goal.targetAmount));
+      setAmount(toEditable(goal.targetAmount, locale));
       setCurrency(goal.targetCurrency);
       setTargetDate(goal.targetDate);
     } else {
@@ -74,7 +76,7 @@ export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
       setTargetDate(isoDateInputToday());
     }
     setError(null);
-  }, [open, goal, displayCurrency.code]);
+  }, [open, goal, displayCurrency.code, locale]);
 
   useModalLayer(open, onClose);
 
@@ -104,7 +106,7 @@ export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
       return;
     }
     if (!onSubmit({ name: trimmed, targetAmount: parsed, targetCurrency: currency, targetDate })) {
-      setError("This goal wasn't saved. It's still here, so you can try again.");
+      setError("This goal wasn't saved. What you typed is still here.");
     }
   };
 

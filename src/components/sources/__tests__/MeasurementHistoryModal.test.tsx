@@ -139,11 +139,29 @@ describe('MeasurementHistoryModal', () => {
     expect(toast.success).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Entry value')).toHaveValue('1200');
     expect(screen.getByRole('alert')).toHaveTextContent(/wasn't saved/);
+    // The value itself is fine; only one that doesn't read is marked.
+    expect(screen.getByLabelText('Entry value')).toBeValid();
+    edit('12oo');
+    expect(screen.getByLabelText('Entry value')).toBeInvalid();
 
     updateMeasurement.mockReturnValue(true);
     edit('1250');
     expect(toast.success).toHaveBeenCalledTimes(1);
     expect(screen.queryByLabelText('Entry value')).toBeNull();
+  });
+
+  // Value: protects=an entry's value isn't multiplied by a thousand when only its currency is edited;
+  // fails_when=the form shows three decimals after a point, which reads back as a thousands group;
+  // why_new=the tests above use whole values; seam=none; no_claim=none
+  it('keeps a value with three decimals when only the currency changes', () => {
+    const { updateMeasurement } = setupPortfolio([
+      { date: new Date('2026-01-15T00:00:00.000Z'), idSource: 'Checking', sourceVl: 1234.567, currency: 'EUR' },
+    ]);
+    render(<MeasurementHistoryModal open={true} onOpenChange={vi.fn()} idSource="Checking" />);
+    fireEvent.click(screen.getByRole('button', { name: /Edit entry from 15 Jan 2026/ }));
+    fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'USD' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save changes/ }));
+    expect(updateMeasurement.mock.calls[0][2].sourceVl).toBeCloseTo(1234.57, 2);
   });
 
   it('opens the delete confirm dialog and calls deleteMeasurement on confirm', () => {

@@ -137,7 +137,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
     if (open) setDraft(emptyDraft(displayCurrency.code));
     setAddingNewState(open);
   }, [displayCurrency.code]);
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<{ message: string; rowKey?: string } | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [saving, setSaving] = useState(false);
   const errorRef = useRef<HTMLDivElement>(null);
@@ -249,7 +249,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       setNewSources(d.newSources ?? []);
       // Nothing to carry: the first thing to do is name a source.
       setAddingNew(existingSources.length === 0 && (d.newSources ?? []).length === 0);
-      setValidationError(null);
+      setProblem(null);
       setConfirmDiscard(false);
     } else if (open) {
       // Sources that loaded since: an entry replaces its whole day, so a row
@@ -309,7 +309,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
     return s;
   }, [allRows, entries, ccyOverrides, baseline, rowKey]);
   const changedCount = changedKeys.size;
-  const unchangedCount = Math.max(0, filledCount - changedCount);
+  const unchangedCount = allRows.filter((r) => !changedKeys.has(rowKey(r)) && parseEntry(entries[rowKey(r)]) !== null).length;
 
   // Each row's change, typed currency → source currency → display currency.
   const totalDelta = useMemo(() => {
@@ -372,7 +372,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       else next[k] = val;
       return next;
     });
-    setValidationError(null);
+    setProblem(null);
     setConfirmDiscard(false);
   }
 
@@ -386,7 +386,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
     setNewSources((prev) => prev.filter((s) => s.id !== id));
     setEntries(drop);
     setCcyOverrides(drop);
-    setValidationError(null);
+    setProblem(null);
   }
 
   function sourceFromDraft(): NewSource {
@@ -409,10 +409,16 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
     setAddingNew(false);
   }
 
-  function fail(message: string) {
-    setValidationError(message);
+  /** Shows why the save stopped and moves focus there: to the row at fault, if one is. */
+  function fail(message: string, atRow?: string) {
+    setProblem({ message, rowKey: atRow });
     setSaving(false);
-    requestAnimationFrame(() => errorRef.current?.focus());
+    requestAnimationFrame(() => {
+      const input = atRow && trapRef.current?.querySelector<HTMLInputElement>('.q-src-row input[aria-invalid="true"]');
+      if (!input) { errorRef.current?.focus(); return; }
+      input.focus();
+      input.select();
+    });
   }
 
   function handleSave() {
@@ -438,7 +444,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
     for (const r of rows) {
       const parsed = parseLocalizedNumber(values[rowKey(r)] ?? '');
       if (typeof parsed === 'string') {
-        fail(`${r.kind === 'existing' ? r.meta.idSource : r.source.name}: ${parsed}`);
+        fail(`${r.kind === 'existing' ? r.meta.idSource : r.source.name}: ${parsed}`, rowKey(r));
         return;
       }
     }
@@ -447,7 +453,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       return;
     }
     setSaving(true);
-    setValidationError(null);
+    setProblem(null);
     type Entry = { name: string; value: number; currency: CurrencyCode; isLiquid: boolean; volatType: string; category?: string };
     const payload: Entry[] = [];
     const seen = new Set<string>();
@@ -460,6 +466,10 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const name = r.kind === 'existing' ? r.meta.idSource : r.source.name;
       const { value: cleanName, error: nameErr } = sanitizeSourceName(name);
       if (nameErr) return fail(`"${name}": ${nameErr}`);
+      // Its name was free when it was typed, but the portfolio has loaded since.
+      if (r.kind === 'new' && existingNamesLower.has(cleanName.toLowerCase())) {
+        return fail(`A source called "${cleanName}" already exists. Remove the new row, or add it under another name.`, rowKey(r));
+      }
       if (seen.has(cleanName)) return fail(`"${cleanName}" appears more than once. Keep one row per source.`);
       seen.add(cleanName);
       payload.push({
@@ -481,7 +491,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
 
     const kept = isBackfill ? addMeasurement(payload, { date: measurementDate }) : addMeasurement(payload);
     // The toast says why; it sits outside this dialog, so say it here too.
-    if (!kept) return fail("This entry wasn't saved. It's still here, so you can try again.");
+    if (!kept) return fail("This entry wasn't saved. What you typed is still here.");
     if (newSourceCount > 0) analytics.sourceCreated({ count: newSourceCount });
     try { localStorage.removeItem(STORAGE_KEY_ENTRIES); } catch { /* private mode */ }
 
@@ -551,9 +561,9 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
         </div>
 
         <div className="q-modal-body">
-          {validationError && (
+          {problem && (
             <Notice variant="negative" role="alert" style={{ marginBottom: 'var(--s-4)' }}>
-              <div ref={errorRef} tabIndex={-1} style={{ outline: 'none' }}>{validationError}</div>
+              <div id="add-measurement-error" ref={errorRef} tabIndex={-1} style={{ outline: 'none' }}>{problem.message}</div>
             </Notice>
           )}
 
@@ -579,6 +589,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
                 ccy={ccyFor(r)}
                 sourceCcy={rowSourceCcy(r)}
                 changed={changedKeys.has(rowKey(r))}
+                invalid={problem?.rowKey === rowKey(r)}
                 locale={f.ctx.locale}
                 onChange={(v) => setEntryFor(r, v)}
                 onCcyChange={(c) => setCcyOverrides((prev) => ({ ...prev, [rowKey(r)]: c }))}
@@ -594,7 +605,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
             {addingNew ? (
               <NewSourceForm
                 draft={draft}
-                onChange={(patch) => { setDraft((d) => ({ ...d, ...patch })); setValidationError(null); }}
+                onChange={(patch) => { setDraft((d) => ({ ...d, ...patch })); setProblem(null); }}
                 nameTaken={draftNameTaken}
                 canAdd={draftCanAdd}
                 onCancel={() => setAddingNew(false)}
@@ -712,7 +723,7 @@ function DateField({ date, todayIso, onChange }: { date: string; todayIso: strin
 
 // ── Per-source row ───────────────────────────────────────
 function SourceEntryRow({
-  rowId, row, value, ccy, sourceCcy, changed, locale, onChange, onCcyChange, onKeyDown, onRemove,
+  rowId, row, value, ccy, sourceCcy, changed, invalid, locale, onChange, onCcyChange, onKeyDown, onRemove,
   convertAt, today, allCurrencies, displayCurrency,
 }: {
   rowId: string;
@@ -721,6 +732,8 @@ function SourceEntryRow({
   ccy: CurrencyCode;
   sourceCcy: CurrencyCode;
   changed: boolean;
+  /** Its value stopped the save; the message is in the dialog's error notice. */
+  invalid: boolean;
   locale: string;
   onChange: (v: string) => void;
   onCcyChange: (c: CurrencyCode) => void;
@@ -813,7 +826,8 @@ function SourceEntryRow({
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
           aria-label={`Value for ${name}`}
-          aria-describedby={showDelta ? deltaId : undefined}
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? 'add-measurement-error' : showDelta ? deltaId : undefined}
         />
       </label>
       <div id={deltaId} className={`q-src-row-delta ${deltaClass}`}>

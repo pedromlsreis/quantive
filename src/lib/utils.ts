@@ -64,7 +64,8 @@ export function toEditable(value: number, locale: string): string {
  * discriminated-union narrowing does not fire reliably; `typeof` does.
  */
 export function parseLocalizedNumber(input: string): number | string {
-  const raw = input.trim();
+  // Some locales write a minus as U+2212, which toEditable then puts in the field.
+  const raw = input.trim().replace(/^\u2212/, '-');
   if (raw === '') return 0;
 
   if (!/^[+-]?[\d.,\s]+$/.test(raw)) {

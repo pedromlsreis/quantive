@@ -9,7 +9,7 @@ import { usePortfolio } from '@/contexts/PortfolioContext';
 import { useCurrency, type CurrencyCode } from '@/contexts/CurrencyContext';
 import { useFxRates } from '@/hooks/useFxRates';
 import { CURRENCIES, CURRENCY_CODES } from '@/lib/currencies';
-import { parseLocalizedNumber } from '@/lib/utils';
+import { parseLocalizedNumber, toEditable } from '@/lib/utils';
 import { formatDate, money } from '@/lib/formatters';
 import {
   AlertDialog,
@@ -259,7 +259,7 @@ function EditMeasurementModal({ row, idSource, onClose, onSubmit }: EditMeasurem
   const trapRef = useFocusTrap<HTMLDivElement>(true, { initialFocus: () => valueInputRef.current });
   const f = useFormat();
 
-  const [amount, setAmount] = useState<string>(() => String(row.sourceVl));
+  const [amount, setAmount] = useState<string>(() => toEditable(row.sourceVl, f.ctx.locale));
   const [currency, setCurrency] = useState<CurrencyCode>(row.currency);
   const [error, setError] = useState<string | null>(null);
 
@@ -286,7 +286,7 @@ function EditMeasurementModal({ row, idSource, onClose, onSubmit }: EditMeasurem
       return;
     }
     if (!onSubmit({ sourceVl: parsed, currency })) {
-      setError("This change wasn't saved. It's still here, so you can try again.");
+      setError("This change wasn't saved. What you typed is still here.");
     }
   };
 
@@ -323,7 +323,7 @@ function EditMeasurementModal({ row, idSource, onClose, onSubmit }: EditMeasurem
                     inputMode="decimal"
                     value={amount}
                     onChange={(e) => { setAmount(e.target.value); setError(null); }}
-                    aria-invalid={error ? true : undefined}
+                    aria-invalid={error && typeof parsed === 'string' ? true : undefined}
                     aria-label="Entry value"
                     aria-describedby={error ? 'edit-measurement-error' : undefined}
                     style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}

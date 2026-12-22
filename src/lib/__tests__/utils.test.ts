@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cn, sanitizeSourceName, parseLocalizedNumber } from '@/lib/utils';
+import { cn, sanitizeSourceName, parseLocalizedNumber, toEditable } from '@/lib/utils';
 
 describe('cn (class name merge)', () => {
   it('merges simple class names', () => {
@@ -125,6 +125,13 @@ describe('parseLocalizedNumber', () => {
   it('handles negative numbers', () => {
     expect(ok('-1234,56')).toBe(-1234.56);
     expect(ok('-1 234,00')).toBe(-1234);
+  });
+
+  // Value: protects=a debt carried into a new entry can be saved in every number format;
+  // fails_when=a locale writes its minus as U+2212, which the parser then refuses;
+  // why_new=the test above types an ASCII hyphen; seam=none; no_claim=none
+  it.each(['sv-SE', 'nb-NO', 'fi-FI', 'de-DE', 'en-GB'])('reads back a negative value written for %s', (locale) => {
+    expect(ok(toEditable(-250000.5, locale))).toBe(-250000.5);
   });
 
   it('rejects letters and currency symbols — currency belongs in the picker', () => {
