@@ -937,6 +937,21 @@ describe('personal writes', () => {
     expect(result.current.data).toBe(demo);
   });
 
+  // Value: protects=an entry made in an empty shared portfolio, or in one shown in All portfolios, counts as the user's own rather than as a change to the demo, which is stored nowhere;
+  // fails_when=a cloud load that opens such a view over the demo leaves the demo marked as open;
+  // why_new=the test above reopens Personal, where the demo belongs; seam=none; no_claim=how the view was remembered (localStorage set by hand; unit only)
+  it.each(['p1', 'all'])('ends the demo when the cloud load opens an empty %s', async (view) => {
+    db.personal = null;
+    vi.mocked(listPortfolios).mockResolvedValue({ loaded: [{ ...joint(), content: {} }], failed: 0 });
+    const { result, rerender } = await openPersonal();
+    act(() => { result.current.loadMockData(); });
+    localStorage.setItem(`active-portfolio:${USER}`, view);
+    await rerunCloudLoad(rerender);
+    await waitFor(() => expect(result.current.activePortfolioId).toBe(view));
+    expect(result.current.data).toBeNull();
+    expect(result.current.isMockData).toBe(false);
+  });
+
   // Value: protects=an account never takes in demo figures: a change to the demo is saved nowhere, and the first entry of its own is saved alone;
   // fails_when=editing the demo uploads it as the user's portfolio, or the first entry carries the demo's rows or goals;
   // why_new=the demo tests in PortfolioContext.demo.test.tsx run as a guest; seam=none; no_claim=libsodium or the row itself (upsert mocked; unit only)
@@ -1733,7 +1748,7 @@ describe('A spreadsheet import that outlives its portfolio', () => {
     expect(upsertEncryptedSnapshot).not.toHaveBeenCalled();
     expect(savePortfolio).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/nothing was imported/));
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/nothing was imported/i));
   });
 
   // Value: protects=a guest's import never reaches the account signed in to meanwhile, on screen or as plaintext in localStorage;
@@ -1762,7 +1777,7 @@ describe('A spreadsheet import that outlives its portfolio', () => {
     expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual(signedOut ? undefined : [100]);
     expect(localStorage.getItem('portfolio-data')).toBeNull();
     expect(toast.success).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/nothing was imported/));
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/nothing was imported/i));
   });
 });
 
@@ -1858,6 +1873,23 @@ describe('A shared portfolio that has not opened', () => {
     await act(async () => { await result.current.switchPortfolio('p1'); });
     expect(result.current.data?.facts.map((f) => f.idSource)).toEqual(['House']);
     await act(async () => { kept = addCar(result.current); });
+    expect(kept).toBe(true);
+  });
+});
+
+describe('A version restored into a shared portfolio that failed to open', () => {
+  // Value: protects=the restored version can be edited like any open portfolio;
+  // fails_when=the restore shows it without counting it as open, so every edit is refused as still loading;
+  // why_new=the restore tests above start from an open portfolio; seam=none; no_claim=the version list in Settings (portfolios mocked; unit only)
+  it('takes edits', async () => {
+    const { result } = await openPersonal();
+    vi.mocked(fetchPortfolio).mockRejectedValueOnce(new Error('network error'));
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    vi.mocked(openRevision).mockResolvedValue(joint().content);
+    await act(async () => { await result.current.restorePortfolioVersion('p1', 1); });
+    expect(result.current.data?.facts.map((f) => f.idSource)).toEqual(['House']);
+    let kept: unknown;
+    await act(async () => { kept = result.current.addMeasurement([{ name: 'House', value: 1100, currency: 'EUR' }]); });
     expect(kept).toBe(true);
   });
 });

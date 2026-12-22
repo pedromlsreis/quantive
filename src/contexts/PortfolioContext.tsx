@@ -829,10 +829,11 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     if (user) writeActivePortfolioId(user.id, portfolioId);
   }, [user]);
 
-  const applyLoadedData = useCallback((next: PortfolioData) => {
+  // null opens an empty portfolio; either way the demo is over.
+  const applyLoadedData = useCallback((next: PortfolioData | null) => {
     commitData(next);
     markDemo(false);
-    setDefaultDateRange(next);
+    if (next) setDefaultDateRange(next);
   }, [commitData, markDemo, setDefaultDateRange]);
 
   // Fetch and decode the personal snapshot, once this tab's queued writes to it
@@ -1391,6 +1392,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       sync.apply({ type: 'replaceAll', data: restored ?? { facts: [], refSources: [], goals: [] } });
       if (activePortfolioIdRef.current === portfolioId) {
         commitData(restored ? sync.doc.data : null);
+        shownPortfolioRef.current = portfolioId;
         if (restored) setDefaultDateRange(restored);
       }
       refreshAll();
@@ -1690,9 +1692,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
             shownPortfolioRef.current = ALL_PORTFOLIOS_ID;
             const parts = buildAllParts();
             setPortfolioParts(parts);
-            const combined = combinePortfolios(parts);
-            if (combined) applyLoadedData(combined);
-            else commitData(null);
+            applyLoadedData(combinePortfolios(parts));
             // Shares left unsaved before a lock get another go.
             if (dirtySharesRef.current.size > 0) void queueShareWriteRef.current(user.id);
             return;
@@ -1705,9 +1705,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         if (target) {
           activate(target);
           shownPortfolioRef.current = target;
-          const next = syncsRef.current.get(target)?.doc.data ?? null;
-          if (next) applyLoadedData(next);
-          else commitData(null);
+          applyLoadedData(syncsRef.current.get(target)?.doc.data ?? null);
           return;
         }
         // A rerun over Personal keeps what's on screen when its read fails, or
@@ -1733,7 +1731,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
           applyLoadedData(personal);
           resumeUnsavedSave(personal);
         } else if (!wasPersonal) {
-          commitData(null);
+          applyLoadedData(null);
         }
       } catch (e) {
         console.error('Failed to load from cloud:', e);
@@ -1889,7 +1887,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       // An import replaces the open portfolio, so it must still be the one,
       // and the account, that the file was picked for.
       if (currentView() !== pickedFor) {
-        toast.error(`Another portfolio was opened while ${file.name} was being read, so nothing was imported.`);
+        toast.error(`Nothing was imported from ${file.name}: another portfolio or account was opened while it was being read. Open the right one and import the file again.`);
         return;
       }
       // Guests keep a local cache for offline-first reload; authed users go
@@ -2047,7 +2045,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
           label: 'Undo',
           onClick: () => {
             if (currentView() === deletedFrom && isMockDataRef.current === fromDemo) restoreFacts(removed);
-            else toast.error("The entry wasn't restored: another portfolio is open now.");
+            else toast.error("The entry wasn't restored: another portfolio is open now. Open the one it was in and add it again.");
           },
         },
         duration: 6000,

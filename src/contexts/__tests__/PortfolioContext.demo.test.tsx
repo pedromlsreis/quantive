@@ -95,7 +95,7 @@ describe("The demo and a guest's own entries", () => {
 
   // Value: protects="Use my own numbers" brings back the entries the guest already has;
   // fails_when=leaving the demo deletes them or shows an empty portfolio;
-  // why_new=no test leaves the demo; seam=none; no_claim=the button (E2E)
+  // why_new=no test leaves the demo; seam=none; no_claim=the button (DemoBanner.test.tsx)
   it('brings them back when the demo is left', async () => {
     seedOwn();
     const before = stored();
