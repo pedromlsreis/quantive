@@ -12,8 +12,10 @@
 # build/size here means the PR is already known-green when it lands in your
 # queue — no PAT secret to manage, nothing to leak.
 #
-# Two jobs, so the packages never run where the write token is: `fix` installs
-# and tests them with read access, `propose` only commits the files it's handed.
+# Three jobs, so packages never run where the proposed files are made or where
+# the write token is: `fix` makes the files without installing anything,
+# `verify` installs and tests them with read access, and `propose` commits them
+# if they are still the ones `fix` made.
 #
 # Breaking fixes (`npm audit fix --force`) are deliberately NOT automated: they
 # can downgrade or major-bump deps (e.g. exceljs, vite) and need a human call.
@@ -34,10 +36,11 @@ concurrency:
 
 jobs:
   fix:
-    name: npm audit fix (non-breaking) + verify
+    name: npm audit fix (non-breaking)
     runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.changed.outputs.result }}
+      digest: ${{ steps.digest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -46,10 +49,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
-          cache: 'npm'
+          package-manager-cache: false
 
-      # Everything `propose` commits is made and uploaded before any package code
-      # runs: once installed, a package could change those files.
       - name: Apply non-breaking audit fixes
         # `npm audit fix` exits non-zero whenever advisories remain afterwards —
         # including when the only ones left need --force (which we don't run). The
@@ -72,6 +73,11 @@ jobs:
         if: steps.changed.outputs.result == 'dirty'
         run: npm audit --package-lock-only 2>&1 | tail -n 40 > remaining-advisories.txt || true
 
+      - name: Note the files' checksum
+        id: digest
+        if: steps.changed.outputs.result == 'dirty'
+        run: echo "sha256=$(cat package.json package-lock.json remaining-advisories.txt | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@v7
         if: steps.changed.outputs.result == 'dirty'
         with:
@@ -83,34 +89,52 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  verify:
+    name: Install and verify
+    needs: fix
+    if: needs.fix.outputs.changed == 'dirty'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # No npm cache: deploy.yml restores the one saved on main, so packages
+      # nobody has reviewed yet must not fill it.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: audit-fix
+          path: ${{ runner.temp }}/audit-fix
+
       - name: Install the fixed versions
-        if: steps.changed.outputs.result == 'dirty'
-        run: npm ci
+        run: |
+          cp "$RUNNER_TEMP/audit-fix/package.json" "$RUNNER_TEMP/audit-fix/package-lock.json" .
+          npm ci
 
       # Same gates ci.yml enforces, so the PR is already verified on arrival.
       - name: Lint
-        if: steps.changed.outputs.result == 'dirty'
         run: npm run lint
 
       - name: Typecheck
-        if: steps.changed.outputs.result == 'dirty'
         run: npm run typecheck
 
       - name: Unit tests
-        if: steps.changed.outputs.result == 'dirty'
         run: npm run test
 
       - name: Build
-        if: steps.changed.outputs.result == 'dirty'
         run: npm run build
 
       - name: Size check
-        if: steps.changed.outputs.result == 'dirty'
         run: npm run size:check
 
   propose:
     name: Open or update the PR
-    needs: fix
+    needs: [fix, verify]
     if: needs.fix.outputs.changed == 'dirty'
     runs-on: ubuntu-latest
     permissions:
@@ -129,8 +153,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FIX: ${{ runner.temp }}/audit-fix
+          DIGEST: ${{ needs.fix.outputs.digest }}
         run: |
           set -euo pipefail
+
+          # `verify` ran package code after the upload, so check nothing replaced it.
+          if [ "$(cd "$FIX" && cat package.json package-lock.json remaining-advisories.txt | sha256sum | cut -d' ' -f1)" != "$DIGEST" ]; then
+            echo "::error::The files to propose changed after they were made, so nothing was pushed."
+            exit 1
+          fi
+
           BRANCH="chore/npm-audit-fix"
           BOT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
 
