@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyOp, REPLACE_DROPPED, replayOps, type PortfolioOp } from '../portfolioOps';
 import type { PortfolioData } from '../types';
 
 const day = (d: number) => new Date(2026, 8, d);
+
+afterEach(() => { vi.unstubAllEnvs(); });
 
 function base(): PortfolioData {
   return {
@@ -54,6 +56,16 @@ describe('applyOp', () => {
     const stored = { ...base(), facts: base().facts.map((f) => ({ ...f, date: new Date(2026, 8, 1, 2) })) };
     const r = applyOp(stored, { type: 'addEntries', date: day(1), entries: [{ name: 'Savings', value: 1200, currency: 'EUR' }] });
     expect(values(r.data)).toEqual(['1:Savings=1200']);
+  });
+
+  // Value: protects=an entry made in the Americas leaves the next day's imported values alone; fails_when=an old import's UTC midnight is read as a local time, which is the evening before there;
+  // why_new=the test above runs where both times fall on one day; seam=none; no_claim=none
+  it('matches an old import by the day its sheet said', () => {
+    vi.stubEnv('TZ', 'America/New_York');
+    const old = { ...base(), facts: [{ date: new Date('2026-02-01'), idSource: 'Savings', sourceVl: 110, currency: 'EUR' as const }] };
+    const enter = (date: Date) => applyOp(old, { type: 'addEntries', date, entries: [{ name: 'Savings', value: 100, currency: 'EUR' }] }).data!.facts.map((f) => f.sourceVl);
+    expect(enter(new Date(2026, 0, 31))).toEqual([110, 100]);
+    expect(enter(new Date(2026, 1, 1))).toEqual([100]);
   });
 
   it('starts a portfolio from nothing', () => {

@@ -96,6 +96,15 @@ describe('parsePortfolioExcel — date parsing', () => {
     const buf = await workbookOf(['facts', [['DATE', 'ID_SOURCE', 'SOURCE_VL'], [new Date(2026, 0, 15), 'Savings', 1]]], ['ref', REF]);
     expect((await parsePortfolioExcel(buf)).facts[0].date).toEqual(new Date(2026, 0, 15));
   });
+
+  // Value: protects=a cell with a time stays on its day; fails_when=its clock time, which Excel stores without a zone, is read as UTC;
+  // why_new=the tests above have no time of day; seam=none; no_claim=a time equal to this zone's UTC offset, which an older export wrote for midnight
+  it.each(['America/Los_Angeles', 'Asia/Tokyo', 'UTC'])('keeps the clock time of a cell in %s', async (zone) => {
+    vi.stubEnv('TZ', zone);
+    const cells = [new Date(Date.UTC(2026, 0, 15, 3)), new Date(Date.UTC(2026, 0, 15, 20, 30))];
+    const buf = await workbookOf(['facts', [['DATE', 'ID_SOURCE', 'SOURCE_VL'], ...cells.map((d) => [d, 'Savings', 1])]], ['ref', REF]);
+    expect((await parsePortfolioExcel(buf)).facts.map((f) => f.date)).toEqual([new Date(2026, 0, 15, 3), new Date(2026, 0, 15, 20, 30)]);
+  });
 });
 
 describe('parsePortfolioExcel — CURRENCY column', () => {

@@ -6,8 +6,8 @@
  * of the stored version (portfolioSync.ts).
  *
  * Applying an op again must be safe: a save can land on the server while its
- * response is lost, and if someone else saves before the retry, ops the stored
- * version already contains are replayed. Each op is written so that a second
+ * response is lost, and when the history can't tell (portfolioSync.ts), ops the
+ * stored version already contains are replayed. Each op is written so that a second
  * application changes nothing.
  *
  * Why ops rather than merging two versions: facts have no ids, an entry
@@ -16,7 +16,7 @@
  */
 
 import type { CurrencyCode } from '@/lib/currencies';
-import { toIsoDate } from '@/lib/fxConvert';
+import { factDay } from '@/lib/fxConvert';
 import type { FactRow, Goal, PortfolioData } from '@/lib/types';
 
 export interface NewEntry {
@@ -72,9 +72,8 @@ export function applyOp(data: PortfolioData | null, op: PortfolioOp): OpResult {
       if (op.entries.length === 0) return unchanged(data);
       const base = data ?? EMPTY;
       const day = op.date.getTime();
-      // By calendar day: older imports were stored at UTC midnight, not local.
-      const isoDay = toIsoDate(op.date);
-      const isSameDay = (f: FactRow) => toIsoDate(f.date) === isoDay;
+      const calendarDay = factDay(op.date);
+      const isSameDay = (f: FactRow) => factDay(f.date) === calendarDay;
       const sameDay = base.facts.filter(isSameDay);
       const identical =
         data !== null &&

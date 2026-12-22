@@ -6,7 +6,7 @@
 
 import ExcelJS from 'exceljs';
 import { FactRow, RefSource, PortfolioData } from './types';
-import { coerceCurrency } from './fxConvert';
+import { coerceCurrency, isUtcMidnight } from './fxConvert';
 import { parseLocalizedNumber } from './utils';
 
 /**
@@ -79,21 +79,27 @@ function sheetToObjects(worksheet: ExcelJS.Worksheet): Record<string, unknown>[]
  * Handles Date objects, Excel serial numbers, and date strings.
  */
 function parseDate(val: unknown): Date {
-  if (val instanceof Date) return localDay(val);
+  if (val instanceof Date) return cellTime(val);
   if (typeof val === 'number') {
     // Excel serial date: days since 1900-01-01 (with the 1900 leap year bug)
-    return localDay(new Date((val - 25569) * 86400 * 1000));
+    return cellTime(new Date((val - 25569) * 86400 * 1000));
   }
-  return localDay(new Date(String(val)));
+  // Text without a time (YYYY-MM-DD) parses as UTC midnight; with one, as local time.
+  const parsed = new Date(String(val));
+  return isUtcMidnight(parsed) ? fromUtcClock(parsed) : parsed;
+}
+
+/** The same date and clock time in this time zone. */
+function fromUtcClock(d: Date): Date {
+  return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds());
 }
 
 /**
- * A cell without a time, or a YYYY-MM-DD text, is a calendar day but arrives as
- * UTC midnight; entries sit at local midnight. Any other time is kept: files
- * exported before 2026-12-22 hold local midnight itself.
+ * A cell has no time zone, and ExcelJS reads its clock time as UTC. Local
+ * midnight is kept: files exported before 2026-12-22 hold it as such.
  */
-function localDay(d: Date): Date {
-  return d.getTime() % 86_400_000 === 0 ? new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : d;
+function cellTime(d: Date): Date {
+  return d.getHours() === 0 && d.getMinutes() === 0 ? d : fromUtcClock(d);
 }
 
 /** An amount cell as a number, or NaN. Text may use a decimal comma, as the template says. */

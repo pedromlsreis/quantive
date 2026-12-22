@@ -7,7 +7,7 @@
 
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import ExcelJS from 'exceljs';
-import { buildPortfolioWorkbook } from '@/lib/exporter';
+import { buildPortfolioCsv, buildPortfolioWorkbook } from '@/lib/exporter';
 import { buildTemplateWorkbook } from '@/lib/templateGenerator';
 import { parsePortfolioExcel } from '@/lib/dataProcessor';
 import type { PortfolioData } from '@/lib/types';
@@ -75,6 +75,24 @@ describe('Excel round-trip: export → parse', () => {
     const at = (hour: number, sourceVl: number) => ({ date: new Date(2026, 0, 15, hour), idSource: 'Savings', sourceVl, currency: 'EUR' as const });
     const { facts } = await parsePortfolioExcel(await buildPortfolioWorkbook({ ...sample, facts: [at(1, 100), at(0, 200)] }));
     expect(facts).toMatchObject([{ date: new Date(2026, 0, 15), sourceVl: 100 }]);
+  });
+
+  // Value: protects=a sheet imported by an older version is exported on the days it said, in Excel and CSV; fails_when=its UTC midnight is read as a local time, the evening before in the Americas;
+  // why_new=the zone tests above start from local midnight; seam=none; no_claim=none
+  it('exports an old import on its own days in the Americas', async () => {
+    vi.stubEnv('TZ', 'America/New_York');
+    const data = { ...sample, facts: ['2026-01-01', '2026-02-01'].map((d) => ({ ...sample.facts[0], date: new Date(d) })) };
+    expect(await dateCells(await buildPortfolioWorkbook(data))).toEqual(['2026-01-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z']);
+    expect(buildPortfolioCsv(data).match(/^2026-\d\d-\d\d/gm)).toEqual(['2026-01-01', '2026-02-01']);
+  });
+
+  // Value: protects=an export holds every source; fails_when=a day stored at two times is written at its later one only, whatever each time holds;
+  // why_new=the two-times test above has the same source at both; seam=none; no_claim=which value counts for a source stored at both
+  it('exports a source stored at the earlier time of its day', async () => {
+    const at = (hour: number, idSource: string, sourceVl: number) => ({ date: new Date(2026, 0, 15, hour), idSource, sourceVl, currency: 'EUR' as const });
+    const buf = await buildPortfolioWorkbook({ ...sample, facts: [at(1, 'Savings', 100), at(0, 'Savings', 200), at(0, 'Cash', 50), at(9, 'Gold', 7)] });
+    const { facts } = await parsePortfolioExcel(buf);
+    expect(facts.map((f) => `${f.idSource}=${f.sourceVl}`)).toEqual(['Savings=100', 'Cash=50', 'Gold=7']);
   });
 
   it('defaults missing CURRENCY column to EUR (back-compat with pre-multi-currency files)', async () => {
