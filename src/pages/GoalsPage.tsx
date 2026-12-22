@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { usePortfolio } from '@/contexts/PortfolioContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { useAuth } from '@/contexts/AuthContext';
 import { useFormat } from '@/hooks/useFormat';
-import { useViewKey } from '@/hooks/useViewKey';
+import { useOpenInView } from '@/hooks/useViewKey';
 import { GoalCard } from '@/components/goals/GoalCard';
 import { GoalForm } from '@/components/goals/GoalForm';
 import { ProGate } from '@/components/billing/UpsellCard';
@@ -14,15 +14,15 @@ import type { CurrencyCode } from '@/contexts/CurrencyContext';
 import { analytics } from '@/lib/analytics';
 import { ALL_PORTFOLIOS_ID } from '@/lib/allPortfolios';
 
-const Goals = () => {
+const GoalsPage = () => {
   const { goals, addGoal, updateGoal, archiveGoal, allSnapshots, activePortfolioId } = usePortfolio();
   const { has } = useEntitlements();
   const { user } = useAuth();
   const f = useFormat();
   const hasMilestones = has('milestones');
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
+  // The goal being edited; null inside for a new one.
+  const [form, setForm] = useOpenInView<{ goal: Goal | null }>('goal form');
 
   const currentNetWorth = useMemo(() => latestNetWorth(allSnapshots), [allSnapshots]);
   const snapshotSeries = useMemo(() => allSnapshots.map((s) => ({ date: s.date, total: s.total })), [allSnapshots]);
@@ -45,14 +45,11 @@ const Goals = () => {
   const trialGoal = [...trials.values()].find((t) => t.kind === 'trial');
   const anyGated = [...trials.values()].some((t) => t.kind === 'gated');
 
-  const openAdd = () => {
-    setEditingGoal(null);
-    setFormOpen(true);
-  };
+  const openAdd = () => setForm({ goal: null });
 
   const handleSubmit = (input: { name: string; targetAmount: number; targetCurrency: CurrencyCode; targetDate: string }): boolean => {
-    if (editingGoal) {
-      if (!updateGoal(editingGoal.id, input)) return false;
+    if (form?.goal) {
+      if (!updateGoal(form.goal.id, input)) return false;
     } else {
       const created = addGoal(input);
       if (!created) return false;
@@ -61,8 +58,7 @@ const Goals = () => {
         analytics.goalCompleted();
       }
     }
-    setFormOpen(false);
-    setEditingGoal(null);
+    setForm(null);
     return true;
   };
 
@@ -116,7 +112,7 @@ const Goals = () => {
                 trial={trials.get(goal.id) ?? { kind: 'gated' }}
                 snapshots={snapshotSeries}
                 currentNetWorth={currentNetWorth}
-                onEdit={(g) => { setEditingGoal(g); setFormOpen(true); }}
+                onEdit={(g) => setForm({ goal: g })}
                 onArchive={handleArchive}
               />
             ))}
@@ -126,16 +122,13 @@ const Goals = () => {
       )}
 
       <GoalForm
-        open={formOpen}
-        goal={editingGoal}
-        onClose={() => { setFormOpen(false); setEditingGoal(null); }}
+        open={form !== null}
+        goal={form?.goal ?? null}
+        onClose={() => setForm(null)}
         onSubmit={handleSubmit}
       />
     </div>
   );
 };
-
-/** Keyed by view, so an open form never carries over into another portfolio. */
-const GoalsPage = () => <Goals key={useViewKey()} />;
 
 export default GoalsPage;

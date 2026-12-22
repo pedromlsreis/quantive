@@ -291,6 +291,19 @@ describe('All portfolios', () => {
     expect(totals(result.current.allSnapshots)).toEqual([100]);
   });
 
+  // Value: protects=an entry half typed in this tab isn't closed and lost because another tab opened a different portfolio;
+  // fails_when=a reload of the open view (each auth event brings one) goes to the portfolio last opened in any tab;
+  // why_new=the tests above remember the view this tab has open; seam=none; no_claim=when auth events come (auth mocked; unit only)
+  it.each([['personal', 'p1'], ['p1', 'personal'], ['all', 'p1']])('keeps %s open when another tab opened %s', async (here, there) => {
+    const { result, rerender } = await openPersonal();
+    if (here !== 'personal') await act(async () => { await result.current.switchPortfolio(here); });
+    localStorage.setItem(`active-portfolio:${USER}`, there);
+    await rerunCloudLoad(rerender);
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(result.current.activePortfolioId).toBe(here);
+  });
+
   it('is not offered without an extra portfolio', async () => {
     vi.mocked(listPortfolios).mockResolvedValue({ loaded: [], failed: 0 });
     const { result } = await openAll();
@@ -942,11 +955,16 @@ describe('personal writes', () => {
   // why_new=the test above reopens Personal, where the demo belongs; seam=none; no_claim=how the view was remembered (localStorage set by hand; unit only)
   it.each(['p1', 'all'])('ends the demo when the cloud load opens an empty %s', async (view) => {
     db.personal = null;
-    vi.mocked(listPortfolios).mockResolvedValue({ loaded: [{ ...joint(), content: {} }], failed: 0 });
-    const { result, rerender } = await openPersonal();
-    act(() => { result.current.loadMockData(); });
+    const list = deferred();
+    vi.mocked(listPortfolios).mockImplementation(async () => {
+      await list.promise;
+      return { loaded: [{ ...joint(), content: {} }], failed: 0 };
+    });
     localStorage.setItem(`active-portfolio:${USER}`, view);
-    await rerunCloudLoad(rerender);
+    const { result } = renderHook(() => usePortfolio(), { wrapper });
+    act(() => { result.current.loadMockData(); });
+    expect(result.current.isMockData).toBe(true);
+    await act(async () => { list.resolve(); });
     await waitFor(() => expect(result.current.activePortfolioId).toBe(view));
     expect(result.current.data).toBeNull();
     expect(result.current.isMockData).toBe(false);

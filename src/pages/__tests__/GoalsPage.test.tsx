@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import type { Goal } from '@/lib/types';
 
+const { toast } = vi.hoisted(() => ({ toast: { info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast }));
 vi.mock('@/contexts/PortfolioContext', () => ({ usePortfolio: vi.fn() }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 vi.mock('@/hooks/useEntitlements', () => ({ useEntitlements: () => ({ has: () => true }) }));
@@ -78,7 +80,7 @@ describe('Goals page', () => {
   // Value: protects=a goal typed for one portfolio is never saved into another that opens under the form;
   // fails_when=the form stays open across the change and saves into whichever portfolio is open then;
   // why_new=the tests above stay in one portfolio; seam=none; no_claim=what opens another portfolio (PortfolioContext mocked; component only)
-  it('closes the form when another portfolio opens', () => {
+  it('closes the form and says so when another portfolio opens', () => {
     const { rerender } = setup([]);
     fireEvent.click(screen.getByRole('button', { name: 'Add your first goal' }));
     fireEvent.change(screen.getByLabelText('Goal name'), { target: { value: 'House deposit' } });
@@ -86,6 +88,7 @@ describe('Goals page', () => {
     rerender(<GoalsPage />);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(addGoal).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^The goal form closed.*nothing was saved/i));
   });
 
   // Value: protects=a goal's amount isn't multiplied by a thousand when something else about it is edited;

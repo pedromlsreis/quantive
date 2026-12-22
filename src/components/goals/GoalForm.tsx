@@ -52,6 +52,8 @@ function tomorrowIso(): string {
 export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
   const { currency: displayCurrency } = useCurrency();
   const { locale } = useFormat().ctx;
+  // Before the trap: on close it lifts `inert` first, so focus can go back to the page.
+  useModalLayer(open, onClose);
   const trapRef = useFocusTrap<HTMLDivElement>(open, {
     initialFocus: () => document.getElementById('goal-name'),
   });
@@ -77,8 +79,6 @@ export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
     }
     setError(null);
   }, [open, goal, displayCurrency.code, locale]);
-
-  useModalLayer(open, onClose);
 
   // A stray backdrop click must not discard a half-written goal; the close
   // button and Escape always close.

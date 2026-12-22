@@ -3,6 +3,8 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { PortfolioData } from '@/lib/types';
 
+const { toast } = vi.hoisted(() => ({ toast: { info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast }));
 vi.mock('@/contexts/PortfolioContext', () => ({ usePortfolio: vi.fn() }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 vi.mock('@/contexts/CurrencyContext', () => ({
@@ -58,7 +60,7 @@ describe('Sources page', () => {
   it.each([
     ['name field', 'Rename source', () => screen.queryByRole('textbox', { name: 'Rename Cash' })],
     ['entries dialog', 'Edit values', () => screen.queryByRole('dialog')],
-  ])('closes the %s when another portfolio opens', (_what, action, editor) => {
+  ])('closes the %s and says so when another portfolio opens', (_what, action, editor) => {
     openPortfolio('personal');
     const { rerender } = render(page);
     choose(action);
@@ -67,5 +69,6 @@ describe('Sources page', () => {
     rerender(<MemoryRouter><SourcesPage /></MemoryRouter>);
     expect(editor()).toBeNull();
     expect(renameSource).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/closed.*nothing was saved/i));
   });
 });

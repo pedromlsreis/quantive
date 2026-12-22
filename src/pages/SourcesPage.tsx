@@ -4,7 +4,7 @@ import { MoreHorizontal, Search, Pencil, History, Droplet, Pause, Play, Tag, Typ
 import { usePortfolio } from '@/contexts/PortfolioContext';
 import { useFormat } from '@/hooks/useFormat';
 import { useSourceColors } from '@/hooks/useSourceColors';
-import { useViewKey } from '@/hooks/useViewKey';
+import { useOpenInView } from '@/hooks/useViewKey';
 import { formatDate } from '@/lib/formatters';
 import { sentenceCase } from '@/lib/utils';
 import { PageSkeleton } from '@/components/dashboard/DashboardSkeleton';
@@ -20,7 +20,7 @@ import {
 import { SOURCE_CATEGORIES } from '@/lib/categories';
 import { ALL_PORTFOLIOS_ID } from '@/lib/allPortfolios';
 
-const Sources = () => {
+const SourcesPage = () => {
   const { data, isLoading, allSnapshots, updateRefSource, renameSource, lastCurrencyBySource, activePortfolioId } = usePortfolio();
   // "All portfolios" lists every portfolio's sources at the user's share; each is edited in its own portfolio.
   const editable = activePortfolioId !== ALL_PORTFOLIOS_ID;
@@ -30,13 +30,13 @@ const Sources = () => {
   const [filter, setFilter] = useState(() => searchParams.get('q') ?? '');
   const [hideStopped, setHideStopped] = useState(true);
 
-  const [editingVolat, setEditingVolat] = useState<string | null>(null);
+  const [editingVolat, setEditingVolat] = useOpenInView<string>('volatility field');
   const [volatDraft, setVolatDraft] = useState('');
   const editInputRef = useRef<HTMLInputElement>(null);
-  const [historySource, setHistorySource] = useState<string | null>(null);
-  const [editingCategory, setEditingCategory] = useState<string | null>(null);
+  const [historySource, setHistorySource] = useOpenInView<string>('list of entries');
+  const [editingCategory, setEditingCategory] = useOpenInView<string>('category field');
   const categorySelectRef = useRef<HTMLSelectElement>(null);
-  const [editingName, setEditingName] = useState<string | null>(null);
+  const [editingName, setEditingName] = useOpenInView<string>('name field');
   const [nameDraft, setNameDraft] = useState('');
   const nameInputRef = useRef<HTMLInputElement>(null);
   // Set when a menu item opens an inline editor: onCloseAutoFocus then skips
@@ -422,8 +422,5 @@ const Sources = () => {
     </div>
   );
 };
-
-/** Keyed by view, so an open editor never carries over into another portfolio. */
-const SourcesPage = () => <Sources key={useViewKey()} />;
 
 export default SourcesPage;

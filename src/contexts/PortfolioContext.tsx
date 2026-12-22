@@ -1680,9 +1680,13 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         // in memory, which stand in for it: the one open shows again from its
         // sync, even when this load overtook the switch that opened it.
         const extraIds = listed ? listed.map((p) => p.meta.id) : [...extraMetaRef.current.keys()];
-        // Reopen the portfolio the user last had open, if it's still theirs.
-        // Its sync's view keeps any edits not saved before a lock.
-        const remembered = readActivePortfolioId(user.id);
+        // Reopen the portfolio this tab has open, if it's still theirs. Its
+        // sync's view keeps any edits not saved before a lock. Only a first load
+        // goes by the stored id: other tabs write it too, and following them
+        // would close a form open here.
+        const remembered = shownPortfolioRef.current === activePortfolioIdRef.current
+          ? activePortfolioIdRef.current
+          : readActivePortfolioId(user.id);
         if (remembered === ALL_PORTFOLIOS_ID && extraIds.length > 0) {
           const usable = await readPersonalForAll(user.id);
           if (seq !== loadSeqRef.current) return;
@@ -1930,14 +1934,8 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   const leaveDemo = useCallback(() => {
     analytics.dataCleared();
     setFilters(defaultFilters);
-    const own = user ? null : readGuestData();
-    if (own) {
-      applyLoadedData(own);
-    } else {
-      commitData(null);
-      markDemo(false);
-    }
-  }, [user, applyLoadedData, commitData, markDemo]);
+    applyLoadedData(user ? null : readGuestData());
+  }, [user, applyLoadedData]);
 
   const addMeasurement = useCallback((
     entries: NewEntry[],
