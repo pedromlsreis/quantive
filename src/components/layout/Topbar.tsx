@@ -42,9 +42,12 @@ export function Topbar({
       : { label: 'Sign up to track yours', Icon: UserPlus, onClick: onSignUp }
     : { label: 'Add entry', Icon: Plus, onClick: onAdd };
 
-  // Empty states carry their own first-entry action; one primary per screen.
-  // Sources alone has none while sources without entries are left to list.
-  const hasEntries = !!data?.facts.length || (pathname === '/sources' && !!data?.refSources.length);
+  // One primary per screen: without entries, these pages show an empty state
+  // with its own first-entry action (Sources only while it has none to list).
+  const pageOffersFirstEntry = !data || (!data.facts.length && (
+    ['/dashboard', '/performance', '/allocations', '/forecast'].includes(pathname)
+    || (pathname === '/sources' && !data.refSources.length)
+  ));
 
   return (
     <header className="q-topbar">
@@ -93,7 +96,7 @@ export function Topbar({
         )}
 
         {/* "All portfolios" has nowhere to add an entry to. */}
-        {(hasEntries || isMockData) && readOnlyReason !== 'all_portfolios' && <button
+        {(!pageOffersFirstEntry || isMockData) && readOnlyReason !== 'all_portfolios' && <button
           type="button"
           className="q-btn q-btn--primary q-btn--md q-topbar-add"
           onClick={primary.onClick}

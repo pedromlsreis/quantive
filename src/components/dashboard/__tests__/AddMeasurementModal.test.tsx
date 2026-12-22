@@ -281,6 +281,8 @@ describe('AddMeasurementModal — number parsing', () => {
     expect(addMeasurement).not.toHaveBeenCalled();
     expect(savings).toBeInvalid();
     expect(savings).toHaveAccessibleDescription(/^Savings: "52oo"/);
+    // Said in the row itself: focusing the row scrolls the top of the dialog out of view.
+    expect(savings.closest('.q-src-row')).toContainElement(screen.getByRole('alert'));
     expect(screen.getByLabelText('Value for Cash')).toBeValid();
     expect(screen.getByTestId('composer-count')).toHaveTextContent('1 changed, 1 unchanged');
     await waitFor(() => expect(savings).toHaveFocus());
@@ -289,6 +291,19 @@ describe('AddMeasurementModal — number parsing', () => {
     expect(savings).toBeValid();
     fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
     expect(addMeasurement.mock.calls[0][0]).toMatchObject([{ name: 'Savings', value: 5200 }, { name: 'Cash', value: 300 }]);
+  });
+});
+
+describe('AddMeasurementModal — a cleared form', () => {
+  // Value: protects=clearing every value isn't announced as a saved entry, since nothing would be stored;
+  // fails_when=the check for at least one value goes, as addMeasurement([]) reports nothing to do as kept;
+  // why_new=every other save has a value; seam=none; no_claim=none
+  it('refuses to save when every row is blank', () => {
+    const { addMeasurement } = setup(true, singleSourceSeed('Savings'));
+    fireEvent.change(screen.getByLabelText('Value for Savings'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/at least one source/);
+    expect(addMeasurement).not.toHaveBeenCalled();
   });
 });
 
@@ -731,6 +746,8 @@ describe('AddMeasurementModal — sources that load after it opened', () => {
     fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
     expect(addMeasurement).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(/"savings" already exists/);
+    // Its name is at fault, not its value.
+    expect(screen.getByLabelText('Value for savings')).toBeValid();
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove savings' }));
     if (isPaused) return;

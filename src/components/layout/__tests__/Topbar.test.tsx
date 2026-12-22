@@ -158,17 +158,22 @@ describe('Topbar — right-aligned action cluster', () => {
     expect(document.querySelector('.q-topbar-add')).toBeNull();
   });
 
-  // Value: protects=one primary action per screen when the sources have no entries left: every page but Sources shows its first-entry state;
-  // fails_when=the Topbar goes by what's stored alone, so Add entry sits beside Add your first entry, or Sources has no way to add one;
-  // why_new=the tests above have no sources; seam=none; no_claim=the pages' own states (SourcesPage.test.tsx, noEntries.test.tsx; component only)
-  it('offers an entry for sources without any only on Sources', () => {
-    const data = { facts: [], refSources: [{}] };
-    setup({ data });
-    expect(document.querySelector('.q-topbar-add')).toBeNull();
-    cleanup();
+  // Value: protects=one primary action per screen while a portfolio has goals or sources but no entries;
+  // fails_when=Add entry sits beside a page's own Add your first entry, or a page without that button has no way to add one;
+  // why_new=the tests above have entries or nothing at all; seam=none; no_claim=the pages' own states (SourcesPage.test.tsx, noEntries.test.tsx; component only)
+  it.each([
+    ['/dashboard', false], ['/performance', false], ['/allocations', false], ['/forecast', false],
+    ['/sources', true], ['/goals', true], ['/settings', true],
+  ])('without entries, on %s, offers one: %s', (pathname, offered) => {
+    route.pathname = pathname;
+    setup({ data: { facts: [], refSources: [{}], goals: [{}] } });
+    expect(document.querySelectorAll('.q-topbar-add')).toHaveLength(offered ? 1 : 0);
+  });
+
+  it('leaves the first entry to Sources while it has none to list', () => {
     route.pathname = '/sources';
-    setup({ data });
-    expect(screen.getByRole('button', { name: 'Add entry' })).toBeInTheDocument();
+    setup({ data: { facts: [], refSources: [], goals: [{}] } });
+    expect(document.querySelector('.q-topbar-add')).toBeNull();
   });
 
   // Value: protects=the Topbar shows no Add entry button in All portfolios, which has no portfolio to add an entry to;

@@ -409,7 +409,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
     setAddingNew(false);
   }
 
-  /** Shows why the save stopped and moves focus there: to the row at fault, if one is. */
+  /** Shows why the save stopped and moves focus there: to the row whose value is at fault, if one is. */
   function fail(message: string, atRow?: string) {
     setProblem({ message, rowKey: atRow });
     setSaving(false);
@@ -468,7 +468,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       if (nameErr) return fail(`"${name}": ${nameErr}`);
       // Its name was free when it was typed, but the portfolio has loaded since.
       if (r.kind === 'new' && existingNamesLower.has(cleanName.toLowerCase())) {
-        return fail(`A source called "${cleanName}" already exists. Remove the new row, or add it under another name.`, rowKey(r));
+        return fail(`A source called "${cleanName}" already exists. Remove the new row; if it's a different source, add it again under another name.`);
       }
       if (seen.has(cleanName)) return fail(`"${cleanName}" appears more than once. Keep one row per source.`);
       seen.add(cleanName);
@@ -561,7 +561,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
         </div>
 
         <div className="q-modal-body">
-          {problem && (
+          {problem && problem.rowKey === undefined && (
             <Notice variant="negative" role="alert" style={{ marginBottom: 'var(--s-4)' }}>
               <div id="add-measurement-error" ref={errorRef} tabIndex={-1} style={{ outline: 'none' }}>{problem.message}</div>
             </Notice>
@@ -589,7 +589,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
                 ccy={ccyFor(r)}
                 sourceCcy={rowSourceCcy(r)}
                 changed={changedKeys.has(rowKey(r))}
-                invalid={problem?.rowKey === rowKey(r)}
+                error={problem?.rowKey === rowKey(r) ? problem.message : undefined}
                 locale={f.ctx.locale}
                 onChange={(v) => setEntryFor(r, v)}
                 onCcyChange={(c) => setCcyOverrides((prev) => ({ ...prev, [rowKey(r)]: c }))}
@@ -723,7 +723,7 @@ function DateField({ date, todayIso, onChange }: { date: string; todayIso: strin
 
 // ── Per-source row ───────────────────────────────────────
 function SourceEntryRow({
-  rowId, row, value, ccy, sourceCcy, changed, invalid, locale, onChange, onCcyChange, onKeyDown, onRemove,
+  rowId, row, value, ccy, sourceCcy, changed, error, locale, onChange, onCcyChange, onKeyDown, onRemove,
   convertAt, today, allCurrencies, displayCurrency,
 }: {
   rowId: string;
@@ -732,8 +732,8 @@ function SourceEntryRow({
   ccy: CurrencyCode;
   sourceCcy: CurrencyCode;
   changed: boolean;
-  /** Its value stopped the save; the message is in the dialog's error notice. */
-  invalid: boolean;
+  /** Why its value stopped the save. Shown in the row, which takes focus and may scroll the dialog's own notice away. */
+  error?: string;
   locale: string;
   onChange: (v: string) => void;
   onCcyChange: (c: CurrencyCode) => void;
@@ -750,6 +750,7 @@ function SourceEntryRow({
   const lastValue = row.kind === 'existing' ? row.meta.lastValue ?? 0 : 0;
   const history = row.kind === 'existing' ? row.meta.history : [];
   const deltaId = `delta-${rowId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const errorId = `error-${rowId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const sourceCtx: FmtCtx = { currency: sourceCcy, locale };
 
   const parsed = parseEntry(value);
@@ -826,8 +827,8 @@ function SourceEntryRow({
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
           aria-label={`Value for ${name}`}
-          aria-invalid={invalid || undefined}
-          aria-describedby={invalid ? 'add-measurement-error' : showDelta ? deltaId : undefined}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : showDelta ? deltaId : undefined}
         />
       </label>
       <div id={deltaId} className={`q-src-row-delta ${deltaClass}`}>
@@ -847,6 +848,7 @@ function SourceEntryRow({
           </span>
         )}
       </div>
+      {error && <p id={errorId} role="alert" className="q-field-error q-src-row-error">{error}</p>}
     </div>
   );
 }
