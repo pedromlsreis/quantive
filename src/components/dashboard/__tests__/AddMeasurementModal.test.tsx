@@ -261,13 +261,28 @@ describe('AddMeasurementModal — number parsing', () => {
     });
   });
 
-  it('treats a non-numeric value as "not entered" and says so on save', () => {
-    const { addMeasurement } = setup(true, singleSourceSeed());
-    fireEvent.change(screen.getByLabelText(/Value for Santander Savings/i), { target: { value: 'abc' } });
-    // Save stays reachable while rows exist; the error is inline instead.
+  // Value: protects=a mistyped value stops the save and is named, instead of dropping its source from the entry;
+  // fails_when=a row that doesn't parse is skipped like a blank one while the other rows save;
+  // why_new=the version this replaces had a single row, so nothing else could save; seam=none; no_claim=which texts parse (utils.test.ts)
+  it("refuses a value it can't read, and names the source", () => {
+    const { addMeasurement } = setup(true, {
+      data: {
+        facts: [
+          { date: new Date(2024, 0, 1), idSource: 'Savings', sourceVl: 5000, currency: 'EUR' },
+          { date: new Date(2024, 0, 1), idSource: 'Cash', sourceVl: 300, currency: 'EUR' },
+        ],
+        refSources: [],
+      },
+    });
+    const savings = screen.getByLabelText('Value for Savings');
+    fireEvent.change(savings, { target: { value: '52oo' } });
     fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
-    expect(screen.getByRole('alert')).toHaveTextContent(/Enter a value for at least one source/);
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Savings: "52oo"/);
     expect(addMeasurement).not.toHaveBeenCalled();
+
+    fireEvent.change(savings, { target: { value: '5200' } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement.mock.calls[0][0]).toMatchObject([{ name: 'Savings', value: 5200 }, { name: 'Cash', value: 300 }]);
   });
 });
 

@@ -434,6 +434,14 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const converted = convertAt(draftValue, draft.ccy, displayCurrency.code, today);
       draftDisplay = Number.isFinite(converted) ? converted : 0;
     }
+    // An entry replaces its whole day, so skipping a mistyped row would drop its source.
+    for (const r of rows) {
+      const parsed = parseLocalizedNumber(values[rowKey(r)] ?? '');
+      if (typeof parsed === 'string') {
+        fail(`${r.kind === 'existing' ? r.meta.idSource : r.source.name}: ${parsed}`);
+        return;
+      }
+    }
     if (!rows.some((r) => parseEntry(values[rowKey(r)]) != null)) {
       fail('Enter a value for at least one source.');
       return;
