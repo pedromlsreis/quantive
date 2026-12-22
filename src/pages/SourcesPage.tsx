@@ -4,6 +4,7 @@ import { MoreHorizontal, Search, Pencil, History, Droplet, Pause, Play, Tag, Typ
 import { usePortfolio } from '@/contexts/PortfolioContext';
 import { useFormat } from '@/hooks/useFormat';
 import { useSourceColors } from '@/hooks/useSourceColors';
+import { useViewKey } from '@/hooks/useViewKey';
 import { formatDate } from '@/lib/formatters';
 import { sentenceCase } from '@/lib/utils';
 import { PageSkeleton } from '@/components/dashboard/DashboardSkeleton';
@@ -19,7 +20,7 @@ import {
 import { SOURCE_CATEGORIES } from '@/lib/categories';
 import { ALL_PORTFOLIOS_ID } from '@/lib/allPortfolios';
 
-const SourcesPage = () => {
+const Sources = () => {
   const { data, isLoading, allSnapshots, updateRefSource, renameSource, lastCurrencyBySource, activePortfolioId } = usePortfolio();
   // "All portfolios" lists every portfolio's sources at the user's share; each is edited in its own portfolio.
   const editable = activePortfolioId !== ALL_PORTFOLIOS_ID;
@@ -421,5 +422,8 @@ const SourcesPage = () => {
     </div>
   );
 };
+
+/** Keyed by view, so an open editor never carries over into another portfolio. */
+const SourcesPage = () => <Sources key={useViewKey()} />;
 
 export default SourcesPage;

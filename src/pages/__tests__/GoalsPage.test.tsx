@@ -23,11 +23,15 @@ const goal: Goal = { id: 'g1', name: 'House deposit', targetAmount: 50_000, targ
 const addGoal = vi.fn();
 const updateGoal = vi.fn();
 
-function setup(goals: Goal[]) {
+function openPortfolio(goals: Goal[], activePortfolioId = 'personal') {
   vi.mocked(usePortfolio).mockReturnValue({
-    goals, addGoal, updateGoal, archiveGoal: vi.fn(), allSnapshots: [], activePortfolioId: 'personal',
+    goals, addGoal, updateGoal, archiveGoal: vi.fn(), allSnapshots: [], activePortfolioId,
   } as unknown as ReturnType<typeof usePortfolio>);
-  render(<GoalsPage />);
+}
+
+function setup(goals: Goal[]) {
+  openPortfolio(goals);
+  return render(<GoalsPage />);
 }
 
 function fillNewGoal() {
@@ -69,5 +73,30 @@ describe('Goals page', () => {
     expect(updateGoal).toHaveBeenCalledOnce();
     expect(screen.getByLabelText('Goal name')).toHaveValue('Flat deposit');
     expect(screen.getByRole('alert')).toHaveTextContent(/wasn't saved/);
+  });
+
+  // Value: protects=a goal typed for one portfolio is never saved into another that opens under the form;
+  // fails_when=the form stays open across the change and saves into whichever portfolio is open then;
+  // why_new=the tests above stay in one portfolio; seam=none; no_claim=what opens another portfolio (PortfolioContext mocked; component only)
+  it('closes the form when another portfolio opens', () => {
+    const { rerender } = setup([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Add your first goal' }));
+    fireEvent.change(screen.getByLabelText('Goal name'), { target: { value: 'House deposit' } });
+    openPortfolio([], 'p1');
+    rerender(<GoalsPage />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(addGoal).not.toHaveBeenCalled();
+  });
+
+  // Value: protects=a goal's amount isn't multiplied by a thousand when something else about it is edited;
+  // fails_when=the form shows three decimals after a point, which reads back as a thousands group;
+  // why_new=the tests above use a whole amount; seam=none; no_claim=none
+  it('keeps an amount with three decimals when only the name changes', () => {
+    updateGoal.mockReturnValue(true);
+    setup([{ ...goal, targetAmount: 1234.567 }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit House deposit' }));
+    fireEvent.change(screen.getByLabelText('Goal name'), { target: { value: 'Flat deposit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(updateGoal.mock.calls[0][1].targetAmount).toBeCloseTo(1234.57, 2);
   });
 });

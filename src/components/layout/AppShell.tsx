@@ -5,6 +5,7 @@ import { Settings, LogOut, Shield, MessageSquarePlus, ChevronsUpDown, KeyRound }
 import { useAuth } from '@/contexts/AuthContext';
 import { useKeySession } from '@/contexts/KeySessionContext';
 import { useUserRole } from '@/hooks/useUserRole';
+import { useViewKey } from '@/hooks/useViewKey';
 import { supabase } from '@/integrations/supabase/client';
 import { AddMeasurementModal } from '@/components/dashboard/AddMeasurementModal';
 import { FeedbackDialog } from '@/components/dashboard/FeedbackDialog';
@@ -185,7 +186,9 @@ function Sidebar({ onFeedback }: { onFeedback: () => void }) {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const [addOpen, setAddOpen] = useState(false);
+  // The view the entry form was opened for, null while it's closed.
+  const [addOpenFor, setAddOpenFor] = useState<string | null>(null);
+  const view = useViewKey();
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const { openAuth } = useAuthModalActions();
   const { readOnlyReason } = usePortfolio();
@@ -202,12 +205,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // A read-only portfolio explains itself instead of opening a form it can't save.
   const openAdd = useCallback(() => {
     if (readOnlyReason) toast.error(READ_ONLY_MESSAGES[readOnlyReason]);
-    else setAddOpen(true);
-  }, [readOnlyReason]);
+    else setAddOpenFor(view);
+  }, [readOnlyReason, view]);
   useEffect(() => {
     window.addEventListener(ADD_MEASUREMENT_EVENT, openAdd);
     return () => window.removeEventListener(ADD_MEASUREMENT_EVENT, openAdd);
   }, [openAdd]);
+
+  useEffect(() => {
+    if (addOpenFor === null || addOpenFor === view) return;
+    setAddOpenFor(null);
+    toast.info('The entry form closed because another portfolio or account was opened. Nothing was saved.');
+  }, [addOpenFor, view]);
 
   // Once the first page has rendered, fetch the tab-bar pages in idle time so
   // the common hops never wait on a chunk.
@@ -240,7 +249,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <MobileTabBar onFeedback={openFeedback} />
       </div>
 
-      <AddMeasurementModal open={addOpen} onOpenChange={setAddOpen} />
+      <AddMeasurementModal open={addOpenFor === view} onOpenChange={(open) => setAddOpenFor(open ? view : null)} />
       <FeedbackDialog open={feedbackOpen} onOpenChange={setFeedbackOpen} />
     </div>
   );

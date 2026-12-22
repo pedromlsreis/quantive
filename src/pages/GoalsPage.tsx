@@ -3,6 +3,7 @@ import { usePortfolio } from '@/contexts/PortfolioContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { useAuth } from '@/contexts/AuthContext';
 import { useFormat } from '@/hooks/useFormat';
+import { useViewKey } from '@/hooks/useViewKey';
 import { GoalCard } from '@/components/goals/GoalCard';
 import { GoalForm } from '@/components/goals/GoalForm';
 import { ProGate } from '@/components/billing/UpsellCard';
@@ -13,7 +14,7 @@ import type { CurrencyCode } from '@/contexts/CurrencyContext';
 import { analytics } from '@/lib/analytics';
 import { ALL_PORTFOLIOS_ID } from '@/lib/allPortfolios';
 
-const GoalsPage = () => {
+const Goals = () => {
   const { goals, addGoal, updateGoal, archiveGoal, allSnapshots, activePortfolioId } = usePortfolio();
   const { has } = useEntitlements();
   const { user } = useAuth();
@@ -133,5 +134,8 @@ const GoalsPage = () => {
     </div>
   );
 };
+
+/** Keyed by view, so an open form never carries over into another portfolio. */
+const GoalsPage = () => <Goals key={useViewKey()} />;
 
 export default GoalsPage;
