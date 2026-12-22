@@ -435,6 +435,8 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   // login. The cloud-load effect clears it on success/error/no-user.
   const [isCloudLoading, setIsCloudLoading] = useState<boolean>(() => !!user || authLoading);
   const [isMockData, setIsMockData] = useState(false);
+  const isMockDataRef = useRef(isMockData);
+  useEffect(() => { isMockDataRef.current = isMockData; }, [isMockData]);
 
   const [activePortfolioId, setActivePortfolioId] = useState<string>(PERSONAL_PORTFOLIO_ID);
   const [extraPortfolios, setExtraPortfolios] = useState<ExtraPortfolioMeta[]>([]);
@@ -1891,12 +1893,12 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         toast.error(`Another portfolio was opened while ${file.name} was being read, so nothing was imported.`);
         return;
       }
-      // A spreadsheet carries no goals, so the ones already set stay.
-      const imported = { ...parsed, goals: dataRef.current?.goals ?? [] };
       // Guests keep a local cache for offline-first reload; authed users go
       // cloud-only (encryption.md §8.6). mutate handles both.
       // Refused in a read-only portfolio (the toast says why).
-      if (!mutate({ type: 'replaceAll', data: imported }).changed) return;
+      // The demo may have opened since: it's replaced, its goals included.
+      const op: PortfolioOp = { type: 'replaceAll', data: parsed, keepGoals: true };
+      if (!mutate(op, { replacingDemo: isMockDataRef.current }).changed) return;
       setIsMockData(false);
       setDefaultDateRange(parsed);
       analytics.fileUploaded({ rowCount: parsed.facts.length, sourceCount: parsed.refSources.length });

@@ -669,6 +669,50 @@ describe('AddMeasurementModal — unique source name', () => {
   });
 });
 
+describe('AddMeasurementModal — sources that load after it opened', () => {
+  // Value: protects=saving again after a refusal keeps every source in the entry, which replaces the whole day;
+  // fails_when=rows are seeded only on open, so sources that load later stay blank and the save leaves them out;
+  // why_new=every other test has the sources loaded before the composer opens; seam=none; no_claim=when the context refuses or loads (PortfolioContext mocked; component only)
+  it('carries their last values into the retry of a refused entry', () => {
+    const refusing = vi.fn(() => false);
+    const { rerender, onOpenChange } = setup(true, { data: null, authed: true, addMeasurement: refusing });
+    fireEvent.change(screen.getByPlaceholderText('e.g. Savings account'), { target: { value: 'Brokerage' } });
+    fireEvent.change(screen.getByPlaceholderText('0'), { target: { value: '900' } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(refusing).toHaveBeenCalledTimes(1);
+
+    const accepting = vi.fn(() => true);
+    vi.mocked(usePortfolio).mockReturnValue({ ...singleSourceSeed('Savings'), addMeasurement: accepting } as unknown as ReturnType<typeof usePortfolio>);
+    rerender(<AddMeasurementModal open={true} onOpenChange={onOpenChange} />);
+    expect(screen.getByLabelText('Value for Savings')).toHaveValue('5000');
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(accepting).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'Savings', value: 5000 }),
+      expect.objectContaining({ name: 'Brokerage', value: 900 }),
+    ]);
+  });
+
+  // Value: protects=a value typed or cleared on purpose is never put back when the portfolio refreshes under the open composer;
+  // fails_when=the late seeding overwrites rows that were already seeded;
+  // why_new=no other test changes the data while the composer is open; seam=none; no_claim=none beyond protects (component only)
+  it('leaves a changed row and a cleared row as they are', () => {
+    const seed = singleSourceSeed('Savings');
+    const fact = (idSource: string, sourceVl: number) => ({ date: new Date(2024, 0, 1), idSource, sourceVl, currency: 'EUR' });
+    const withFacts = (facts: ReturnType<typeof fact>[]) => ({ ...seed, data: { ...seed.data, facts } });
+    const { rerender, onOpenChange } = setup(true, withFacts([fact('Savings', 5000), fact('Cash', 300)]));
+    fireEvent.change(screen.getByLabelText('Value for Savings'), { target: { value: '5100' } });
+    fireEvent.change(screen.getByLabelText('Value for Cash'), { target: { value: '' } });
+
+    vi.mocked(usePortfolio).mockReturnValue({
+      ...withFacts([fact('Savings', 5000), fact('Cash', 300), fact('Pension', 80)]), addMeasurement: vi.fn(() => true),
+    } as unknown as ReturnType<typeof usePortfolio>);
+    rerender(<AddMeasurementModal open={true} onOpenChange={onOpenChange} />);
+    expect(screen.getByLabelText('Value for Savings')).toHaveValue('5100');
+    expect(screen.getByLabelText('Value for Cash')).toHaveValue('');
+    expect(screen.getByLabelText('Value for Pension')).toHaveValue('80');
+  });
+});
+
 describe('AddMeasurementModal — a source without entries', () => {
   // Cash outlived its entries (the last one was deleted); Savings, when present, has one.
   const cash = { idSource: 'Cash', volatType: 'Non-volatile', transferableInDays: true, category: 'Bank' };

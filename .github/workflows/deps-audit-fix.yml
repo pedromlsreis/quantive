@@ -92,15 +92,28 @@ jobs:
         run: |
           set -euo pipefail
           BRANCH="chore/npm-audit-fix"
+          BOT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Replace the branch only while its last commit is this job's own, so
+          # what a reviewer pushed to the PR stays.
+          TIP=""
+          if git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null; then
+            git fetch --depth=1 origin "$BRANCH"
+            TIP="$(git rev-parse FETCH_HEAD)"
+            if [ "$(git log -1 --format=%ae FETCH_HEAD)" != "$BOT_EMAIL" ]; then
+              echo "::warning::$BRANCH has someone else's commit on top, so it was left as it is. Merge or delete it to get new fixes."
+              exit 0
+            fi
+          fi
 
           git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "$BOT_EMAIL"
           git checkout -B "$BRANCH"
           git add package.json package-lock.json
           git commit -m "chore(deps): npm audit fix (non-breaking)"
-          # Only this job writes the branch. --force-with-lease is rejected once
-          # it exists: checkout fetches main alone, so there is no lease to check.
-          git push --force origin "$BRANCH"
+          # The lease names the commit checked above (none: the branch is new).
+          # Checkout fetches main alone, so a bare --force-with-lease is rejected.
+          git push --force-with-lease="$BRANCH:$TIP" origin "$BRANCH"
 
           # Remaining advisories (the breaking ones we did NOT touch) go in the
           # body so the reviewer sees what's still outstanding.

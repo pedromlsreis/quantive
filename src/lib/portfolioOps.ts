@@ -42,8 +42,8 @@ export type PortfolioOp =
   | { type: 'addGoal'; goal: Goal }
   | { type: 'updateGoal'; id: string; patch: GoalPatch }
   | { type: 'archiveGoal'; id: string; archivedAt: string }
-  /** A spreadsheet import or a restored version. */
-  | { type: 'replaceAll'; data: PortfolioData };
+  /** A spreadsheet import, which carries no goals and keeps the portfolio's own, or a restored version. */
+  | { type: 'replaceAll'; data: PortfolioData; keepGoals?: true };
 
 export interface OpResult {
   data: PortfolioData | null;
@@ -219,7 +219,7 @@ export function applyOp(data: PortfolioData | null, op: PortfolioOp): OpResult {
     }
 
     case 'replaceAll':
-      return { data: op.data, changed: true };
+      return { data: op.keepGoals ? { ...op.data, goals: data?.goals ?? [] } : op.data, changed: true };
   }
 }
 

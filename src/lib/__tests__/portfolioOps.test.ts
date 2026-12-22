@@ -37,6 +37,16 @@ describe('applyOp', () => {
     expect(values(r.data)).toEqual(['1:Savings=1200']);
   });
 
+  // Value: protects=an import keeps the goals of the portfolio it lands in, while a restored version brings its own;
+  // fails_when=replaceAll ignores keepGoals, or keeps the current goals without it;
+  // why_new=the replay test below only covers dropping a replaceAll; seam=none; no_claim=which caller sets keepGoals (unit only)
+  it('replaces everything, keeping the goals only when asked to', () => {
+    const data = { facts: [], refSources: [], goals: [] };
+    expect(applyOp(base(), { type: 'replaceAll', data, keepGoals: true }).data?.goals).toEqual(base().goals);
+    expect(applyOp(base(), { type: 'replaceAll', data }).data?.goals).toEqual([]);
+    expect(applyOp(null, { type: 'replaceAll', data, keepGoals: true }).data?.goals).toEqual([]);
+  });
+
   it('starts a portfolio from nothing', () => {
     const r = applyOp(null, { type: 'addEntries', date: day(3), entries: [{ name: 'Savings', value: 10, currency: 'EUR' }] });
     expect(r.data).toMatchObject({ refSources: [{ idSource: 'Savings' }], goals: [] });

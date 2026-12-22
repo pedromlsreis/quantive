@@ -90,6 +90,18 @@ function parseEntry(val: string | undefined): number | null {
   return typeof parsed === 'number' ? parsed : null;
 }
 
+/** Each source's last value, as the text its row starts with (in the user's number locale) and as the baseline that tells an edit apart. */
+function carryForward(sources: ExistingSourceMeta[], locale: string) {
+  const values: Record<string, string> = {};
+  const baseline: Record<string, number> = {};
+  for (const s of sources) {
+    if (s.lastValue === null) continue;
+    values[s.idSource] = toEditable(s.lastValue, locale);
+    baseline[s.idSource] = s.lastValue;
+  }
+  return { values, baseline };
+}
+
 const coarsePointer = () => typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
 const isMac = () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -229,26 +241,27 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const d = persistDraft ? loadDraft() : {};
       // Carry-forward: each existing source starts at its last value, so a
       // monthly update is "change what moved". A restored guest draft wins.
-      const carried: Record<string, string> = {};
-      const base: Record<string, number> = {};
-      for (const s of existingSources) {
-        if (s.lastValue === null) continue;
-        // Written in the user's number locale, whatever the source's currency.
-        carried[s.idSource] = toEditable(s.lastValue, locale);
-        base[s.idSource] = s.lastValue;
-      }
+      const carried = carryForward(existingSources, locale);
       setDate(d.date && d.date <= todayIso ? d.date : todayIso);
-      setEntries({ ...carried, ...(d.entries ?? {}) });
-      setBaseline(base);
+      setEntries({ ...carried.values, ...(d.entries ?? {}) });
+      setBaseline(carried.baseline);
       setCcyOverrides(d.ccyOverrides ?? {});
       setNewSources(d.newSources ?? []);
       // Nothing to carry: the first thing to do is name a source.
       setAddingNew(existingSources.length === 0 && (d.newSources ?? []).length === 0);
       setValidationError(null);
       setConfirmDiscard(false);
+    } else if (open) {
+      // Sources that loaded since: an entry replaces its whole day, so a row
+      // left blank would drop its source. Seeded rows keep what was typed or cleared.
+      const late = carryForward(existingSources.filter((s) => baseline[s.idSource] == null), locale);
+      if (Object.keys(late.baseline).length > 0) {
+        setEntries((prev) => ({ ...late.values, ...prev }));
+        setBaseline((prev) => ({ ...late.baseline, ...prev }));
+      }
     }
     prevOpenRef.current = open;
-  }, [open, persistDraft, todayIso, existingSources, locale, setAddingNew]);
+  }, [open, persistDraft, todayIso, existingSources, baseline, locale, setAddingNew]);
 
   useEffect(() => {
     if (!open || !persistDraft) return;

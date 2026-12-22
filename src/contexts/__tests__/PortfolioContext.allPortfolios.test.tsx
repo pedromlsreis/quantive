@@ -1744,6 +1744,59 @@ describe('A spreadsheet import that outlives its portfolio', () => {
   });
 });
 
+describe('The goals an import keeps', () => {
+  /** A spreadsheet with one entry, whose read finishes when `release` is called. */
+  async function heldSpreadsheet() {
+    const buffer = await buildPortfolioWorkbook({
+      facts: [{ date: new Date(2026, 1, 1), idSource: 'Imported', sourceVl: 70, currency: 'EUR' }], refSources: [], goals: [],
+    });
+    const gate = deferred();
+    const file = { name: 'balances.xlsx', arrayBuffer: async () => { await gate.promise; return buffer; } } as unknown as File;
+    return { file, release: gate.resolve };
+  }
+
+  // Value: protects=a portfolio's stored goals survive an import that lands while the portfolio is reopening;
+  // fails_when=the goals come from the screen, which is empty until the reopened portfolio loads;
+  // why_new=the Personal import test above has the goal on screen; seam=none; no_claim=how long parsing takes (the file read is held open; unit only)
+  it("are the portfolio's own while it is still reopening", async () => {
+    const goalOnly = joint();
+    goalOnly.content = { facts: [], refSources: [], goals: [HOUSE_GOAL] };
+    vi.mocked(listPortfolios).mockImplementation(async () => ({ loaded: [goalOnly], failed: 0 }));
+    vi.mocked(fetchPortfolio).mockImplementation(async () => goalOnly);
+    const { result } = await openPersonal();
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    const { file, release } = await heldSpreadsheet();
+    let importing!: Promise<void>;
+    act(() => { importing = result.current.loadFile(file); });
+    await act(async () => { await result.current.switchPortfolio('personal'); });
+    const reopened = deferred();
+    vi.mocked(fetchPortfolio).mockImplementation(async () => { await reopened.promise; return goalOnly; });
+    let switching!: Promise<void>;
+    act(() => { switching = result.current.switchPortfolio('p1'); });
+    await act(async () => { release(); await importing; });
+    await act(async () => { reopened.resolve(); await switching; });
+    await waitFor(() => expect(savePortfolio).toHaveBeenCalledTimes(1));
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([70]);
+    expect(result.current.goals.map((g) => g.name)).toEqual(['House deposit']);
+  });
+
+  // Value: protects=the demo's goals never join a guest's own imported entries;
+  // fails_when=an import that finishes after the demo opened keeps the goals on screen;
+  // why_new=no test has the demo open during an import; seam=none; no_claim=what the demo does to entries already stored (unit only)
+  it("are not the demo's when it opened meanwhile", async () => {
+    authState.user = null;
+    const { result } = await openPersonal();
+    const { file, release } = await heldSpreadsheet();
+    let importing!: Promise<void>;
+    act(() => { importing = result.current.loadFile(file); });
+    act(() => { result.current.loadMockData(); });
+    expect(result.current.goals.length).toBeGreaterThan(0);
+    await act(async () => { release(); await importing; });
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([70]);
+    expect(JSON.parse(localStorage.getItem('portfolio-data')!).goals).toEqual([]);
+  });
+});
+
 describe('Edits that report whether they were kept', () => {
   const goalInput = { name: 'House deposit', targetAmount: 50_000, targetCurrency: 'EUR' as const, targetDate: '2030-01-01' };
 
