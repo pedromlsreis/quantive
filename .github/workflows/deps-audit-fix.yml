@@ -12,6 +12,9 @@
 # build/size here means the PR is already known-green when it lands in your
 # queue — no PAT secret to manage, nothing to leak.
 #
+# Two jobs, so the packages never run where the write token is: `fix` installs
+# and tests them with read access, `propose` only commits the files it's handed.
+#
 # Breaking fixes (`npm audit fix --force`) are deliberately NOT automated: they
 # can downgrade or major-bump deps (e.g. exceljs, vite) and need a human call.
 
@@ -23,19 +26,22 @@ on:
   workflow_dispatch: {}
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: deps-audit-fix
   cancel-in-progress: false
 
 jobs:
-  audit-fix:
-    name: npm audit fix (non-breaking) + verify + PR
+  fix:
+    name: npm audit fix (non-breaking) + verify
     runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.changed.outputs.result }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v6
         with:
@@ -82,13 +88,43 @@ jobs:
         if: steps.changed.outputs.result == 'dirty'
         run: npm run size:check
 
-      - name: Open or update PR
+      # The breaking advisories left out above, for the reviewer to see.
+      - name: List remaining advisories
         if: steps.changed.outputs.result == 'dirty'
+        run: npm audit 2>&1 | tail -n 40 > remaining-advisories.txt || true
+
+      - uses: actions/upload-artifact@v7
+        if: steps.changed.outputs.result == 'dirty'
+        with:
+          name: audit-fix
+          path: |
+            package.json
+            package-lock.json
+            remaining-advisories.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  propose:
+    name: Open or update the PR
+    needs: fix
+    if: needs.fix.outputs.changed == 'dirty'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # No npm here: installing or running a package would hand it the write token.
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: audit-fix
+          path: ${{ runner.temp }}/audit-fix
+
+      - name: Open or update PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # The steps above already ran these gates. The pre-push hook would also
-          # run E2E, which this runner has no browsers or test accounts for.
-          HUSKY: '0'
+          FIX: ${{ runner.temp }}/audit-fix
         run: |
           set -euo pipefail
           BRANCH="chore/npm-audit-fix"
@@ -109,14 +145,13 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "$BOT_EMAIL"
           git checkout -B "$BRANCH"
+          cp "$FIX/package.json" "$FIX/package-lock.json" .
           git add package.json package-lock.json
           git commit -m "chore(deps): npm audit fix (non-breaking)"
           # The lease names the commit checked above (none: the branch is new).
           # Checkout fetches main alone, so a bare --force-with-lease is rejected.
           git push --force-with-lease="$BRANCH:$TIP" origin "$BRANCH"
 
-          # Remaining advisories (the breaking ones we did NOT touch) go in the
-          # body so the reviewer sees what's still outstanding.
           {
             echo "Automated non-breaking \`npm audit fix\`. Verified in-workflow:"
             echo "lint, typecheck, unit tests, build, and size:check all passed."
@@ -126,7 +161,7 @@ jobs:
             echo '<details><summary>Remaining <code>npm audit</code> report</summary>'
             echo
             echo '```'
-            npm audit 2>&1 | tail -n 40 || true
+            cat "$FIX/remaining-advisories.txt"
             echo '```'
             echo '</details>'
           } > pr-body.md
