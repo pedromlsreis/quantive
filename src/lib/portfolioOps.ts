@@ -54,6 +54,10 @@ export interface OpResult {
 
 const EMPTY: PortfolioData = { facts: [], refSources: [], goals: [] };
 
+// Also shown when a replay finds that someone else removed what an unsaved edit changed.
+const ENTRY_GONE = "The entry you changed is no longer there, so the change wasn't kept.";
+const GOAL_GONE = "The goal you changed is no longer there, so the change wasn't kept.";
+
 const factKey = (f: FactRow) => `${f.date.getTime()}::${f.idSource.trim()}`;
 
 function unchanged(data: PortfolioData | null, rejection?: string): OpResult {
@@ -93,12 +97,13 @@ export function applyOp(data: PortfolioData | null, op: PortfolioOp): OpResult {
     }
 
     case 'updateEntry': {
-      if (!data) return unchanged(data);
       const day = op.date.getTime();
       const target = op.idSource.trim();
+      const matches = (f: FactRow) => f.date.getTime() === day && f.idSource.trim() === target;
+      if (!data?.facts.some(matches)) return unchanged(data, ENTRY_GONE);
       let changed = false;
       const facts = data.facts.map((f) => {
-        if (f.date.getTime() !== day || f.idSource.trim() !== target) return f;
+        if (!matches(f)) return f;
         const sourceVl = op.patch.sourceVl ?? f.sourceVl;
         const currency = op.patch.currency ?? f.currency;
         if (sourceVl === f.sourceVl && currency === f.currency) return f;
@@ -182,7 +187,7 @@ export function applyOp(data: PortfolioData | null, op: PortfolioOp): OpResult {
     }
 
     case 'updateGoal': {
-      if (!data) return unchanged(data);
+      if (!data?.goals.some((g) => g.id === op.id)) return unchanged(data, GOAL_GONE);
       let changed = false;
       const goals = data.goals.map((g) => {
         if (g.id !== op.id) return g;
@@ -236,7 +241,8 @@ export const REPLACE_DROPPED =
 
 /**
  * Applies unsaved ops on top of a newer stored version. Ops that now clash
- * (a rename onto a name someone else took) are dropped with a message. A
+ * (a rename onto a name someone else took) or whose entry or goal someone else
+ * removed are dropped with a message. A
  * replaceAll is dropped too: it was chosen against content that has since
  * changed, and replaying it would silently wipe the other person's edits.
  */

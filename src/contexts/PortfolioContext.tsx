@@ -272,6 +272,9 @@ export type SyncStatus = 'idle' | 'syncing' | 'error' | 'synced';
 /** `refused`: the portfolio took no edit at all (read-only, still loading, or failed to load), as opposed to one that changed nothing. */
 type EditResult = OpResult & { refused?: true };
 
+/** Whether what the user typed is in the portfolio now, a change to nothing included. When not, a toast has said why. */
+const wasKept = (result: EditResult): boolean => !result.refused && !result.rejection;
+
 interface PortfolioContextType {
   data: PortfolioData | null;
   enrichedFacts: EnrichedFact[];
@@ -290,12 +293,11 @@ interface PortfolioContextType {
   addMeasurement: (entries: NewEntry[], opts?: { date?: Date }) => boolean;
   /**
    * Patch the value and/or currency of a single measurement, identified by
-   * its (date, idSource) composite key. Idempotent: if no matching fact
-   * exists the call is a silent no-op. If multiple facts share the key
+   * its (date, idSource) composite key. If multiple facts share the key
    * (legacy duplicates from spreadsheet imports), all matches are updated
    * to the same patched values — they were already indistinguishable.
    * Re-encrypts and syncs through the existing cloud-save path. False when
-   * the portfolio refused the change (a toast says why).
+   * the portfolio refused the change or the entry is gone (a toast says why).
    */
   updateMeasurement: (
     date: Date,
@@ -338,7 +340,7 @@ interface PortfolioContextType {
   goals: Goal[];
   /** Persist a new goal. Generates the id and createdAt. Null when the portfolio refused it (a toast says why). */
   addGoal: (input: { name: string; targetAmount: number; targetCurrency: CurrencyCode; targetDate: string }) => Goal | null;
-  /** Patch an existing goal in place (e.g. rename, retarget). Silently no-ops if the id is unknown. False when the portfolio refused it (a toast says why). */
+  /** Patch an existing goal in place (e.g. rename, retarget). False when the portfolio refused it or the goal is gone (a toast says why). */
   updateGoal: (id: string, patch: GoalPatch) => boolean;
   /** Soft-delete: stamps `archivedAt`. Archived goals don't surface on the goals page but stay in the blob. */
   archiveGoal: (id: string) => void;
@@ -503,9 +505,11 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   // overwrite the history it couldn't read. Only the load that opens Personal
   // sets or clears it, never one a newer load overtook; reset on user change.
   const personalLoadFailedRef = useRef(false);
-  // Personal on screen came from a successful load, empty or not. A failed
-  // rerun of the cloud load then keeps it editable. Cleared by every switch.
-  const personalShownRef = useRef(false);
+  // The portfolio whose loaded content is on screen, empty or not. Edits to any
+  // other are refused: the form listed none of its sources, and an entry
+  // replaces its whole day. A failed rerun of the cloud load keeps Personal
+  // editable once it has shown. Cleared by every switch.
+  const shownPortfolioRef = useRef<string | null>(null);
 
   const enqueuePersonalWrite = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
     const run = personalWriteQueueRef.current.then(task);
@@ -681,7 +685,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       personalWriteQueueRef.current = Promise.resolve();
       unsavedPersonalRef.current = null;
       personalLoadFailedRef.current = false;
-      personalShownRef.current = false;
+      shownPortfolioRef.current = null;
       setPortfolioParts(NO_PARTS);
       try {
         localStorage.removeItem(STORAGE_KEY);
@@ -993,6 +997,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         refreshAll();
         if (activePortfolioIdRef.current !== portfolioId) return;
         commitData(doc.data);
+        shownPortfolioRef.current = portfolioId;
         if (doc.data) setDefaultDateRange(doc.data);
       },
       onSaved: (_portfolioId: string, meta: ExtraPortfolioMeta) => putExtraMeta(meta),
@@ -1133,7 +1138,8 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   }, [getDataKey, forgetPortfolioKey, adoptPortfolioKey, ensureSync]);
 
   const switchPortfolio = useCallback(async (portfolioId: string) => {
-    if (!user || portfolioId === activePortfolioIdRef.current) return;
+    // One that is open but never loaded can be picked again.
+    if (!user || (portfolioId === activePortfolioIdRef.current && portfolioId === shownPortfolioRef.current)) return;
     const isAll = portfolioId === ALL_PORTFOLIOS_ID;
     // "All portfolios" needs something besides Personal to add up.
     if (isAll ? extraMetaRef.current.size === 0 : portfolioId !== PERSONAL_PORTFOLIO_ID && !extraMetaRef.current.has(portfolioId)) return;
@@ -1155,7 +1161,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     lastAttemptRef.current = null;
     requestIdRef.current += 1;
     goalCrossedRef.current = new Set();
-    personalShownRef.current = false;
+    shownPortfolioRef.current = null;
     setIsCloudLoading(true);
 
     // Only this switch's own Personal load may set or lift the failed-load pause.
@@ -1204,10 +1210,8 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         }
       }
       if (seq !== loadSeqRef.current) return;
-      if (openedPersonal) {
-        personalLoadFailedRef.current = false;
-        personalShownRef.current = true;
-      }
+      if (openedPersonal) personalLoadFailedRef.current = false;
+      shownPortfolioRef.current = openedPersonal ? PERSONAL_PORTFOLIO_ID : portfolioId;
       if (next) {
         applyLoadedData(next);
         resumeUnsavedSave(next);
@@ -1683,6 +1687,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
           // Without the shares the view can't open; Personal opens below instead.
           if (usable) {
             activate(ALL_PORTFOLIOS_ID);
+            shownPortfolioRef.current = ALL_PORTFOLIOS_ID;
             const parts = buildAllParts();
             setPortfolioParts(parts);
             const combined = combinePortfolios(parts);
@@ -1699,6 +1704,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         const target = extraIds.find((id) => id === remembered);
         if (target) {
           activate(target);
+          shownPortfolioRef.current = target;
           const next = syncsRef.current.get(target)?.doc.data ?? null;
           if (next) applyLoadedData(next);
           else commitData(null);
@@ -1713,7 +1719,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
           personal = await loadPersonalData(user.id);
         } catch (e) {
           // A lock meanwhile isn't a failed load: the unlock runs this load again.
-          if (seq === loadSeqRef.current && !(e instanceof PortfolioLockedError) && !(wasPersonal && personalShownRef.current)) {
+          if (seq === loadSeqRef.current && !(e instanceof PortfolioLockedError) && shownPortfolioRef.current !== PERSONAL_PORTFOLIO_ID) {
             personalLoadFailedRef.current = true;
             toast.error(PERSONAL_LOAD_FAILED_MESSAGE, { id: 'personal-load-failed' });
           }
@@ -1721,7 +1727,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         }
         if (seq !== loadSeqRef.current || personalSaveSeqRef.current !== savesBefore) return;
         personalLoadFailedRef.current = false;
-        personalShownRef.current = true;
+        shownPortfolioRef.current = PERSONAL_PORTFOLIO_ID;
         activate(PERSONAL_PORTFOLIO_ID);
         if (personal) {
           applyLoadedData(personal);
@@ -1816,6 +1822,10 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     const refused: EditResult = { data: dataRef.current, changed: false, refused: true };
     if (user && portfolioId !== PERSONAL_PORTFOLIO_ID) {
       if (refuseReadOnly(portfolioId)) return refused;
+      if (shownPortfolioRef.current !== portfolioId) {
+        toast.info("This portfolio hasn't finished loading. Try again in a moment, or open it again.", { id: 'portfolio-loading' });
+        return refused;
+      }
       const sync = syncsRef.current.get(portfolioId);
       if (!sync) {
         toast.error("Couldn't save this change. Open the portfolio again and retry.");
@@ -1844,7 +1854,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       return refused;
     }
     // Still loading: the save would replace the history the load is reading.
-    if (user && !personalShownRef.current) {
+    if (user && shownPortfolioRef.current !== PERSONAL_PORTFOLIO_ID) {
       toast.info('Your personal portfolio is still loading. Try again in a moment.', { id: 'personal-loading' });
       return refused;
     }
@@ -1942,7 +1952,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     if (date.getTime() > todayMidnight.getTime()) date.setTime(todayMidnight.getTime());
 
     const result = mutate({ type: 'addEntries', date, entries: clean });
-    if (!result.changed) return !result.refused;
+    if (!result.changed) return wasKept(result);
     if (result.data) setDefaultDateRange(result.data);
     analytics.measurementAdded({ count: clean.length });
     return true;
@@ -1988,7 +1998,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     (date: Date, idSource: string, patch: { sourceVl?: number; currency?: CurrencyCode }): boolean => {
       const result = mutate({ type: 'updateEntry', date, idSource, patch });
       if (result.changed) analytics.measurementEdited();
-      return !result.refused;
+      return wasKept(result);
     },
     [mutate],
   );
@@ -2065,7 +2075,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateGoal = useCallback(
-    (id: string, patch: GoalPatch): boolean => !mutate({ type: 'updateGoal', id, patch }).refused,
+    (id: string, patch: GoalPatch): boolean => wasKept(mutate({ type: 'updateGoal', id, patch })),
     [mutate],
   );
 

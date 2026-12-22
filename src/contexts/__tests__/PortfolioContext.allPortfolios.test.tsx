@@ -1772,14 +1772,14 @@ describe('The goals an import keeps', () => {
     return { file, release: gate.resolve };
   }
 
-  // Value: protects=a portfolio's stored goals survive an import that lands while the portfolio is reopening;
-  // fails_when=the goals come from the screen, which is empty until the reopened portfolio loads;
-  // why_new=the Personal import test above has the goal on screen; seam=none; no_claim=how long parsing takes (the file read is held open; unit only)
-  it("are the portfolio's own while it is still reopening", async () => {
-    const goalOnly = joint();
-    goalOnly.content = { facts: [], refSources: [], goals: [HOUSE_GOAL] };
-    vi.mocked(listPortfolios).mockImplementation(async () => ({ loaded: [goalOnly], failed: 0 }));
-    vi.mocked(fetchPortfolio).mockImplementation(async () => goalOnly);
+  // Value: protects=an import that finishes while its portfolio is reopening replaces nothing the user can't see yet;
+  // fails_when=it lands before the portfolio shows, over entries that may have changed since the file was picked;
+  // why_new=the refusal tests below add entries, not files; seam=none; no_claim=how long parsing takes (the file read is held open; unit only)
+  it('are left alone, like its entries, while the portfolio is still reopening', async () => {
+    const withGoal = joint();
+    withGoal.content = { ...withGoal.content, goals: [HOUSE_GOAL] };
+    vi.mocked(listPortfolios).mockImplementation(async () => ({ loaded: [withGoal], failed: 0 }));
+    vi.mocked(fetchPortfolio).mockImplementation(async () => withGoal);
     const { result } = await openPersonal();
     await act(async () => { await result.current.switchPortfolio('p1'); });
     const { file, release } = await heldSpreadsheet();
@@ -1787,13 +1787,14 @@ describe('The goals an import keeps', () => {
     act(() => { importing = result.current.loadFile(file); });
     await act(async () => { await result.current.switchPortfolio('personal'); });
     const reopened = deferred();
-    vi.mocked(fetchPortfolio).mockImplementation(async () => { await reopened.promise; return goalOnly; });
+    vi.mocked(fetchPortfolio).mockImplementation(async () => { await reopened.promise; return withGoal; });
     let switching!: Promise<void>;
     act(() => { switching = result.current.switchPortfolio('p1'); });
     await act(async () => { release(); await importing; });
     await act(async () => { reopened.resolve(); await switching; });
-    await waitFor(() => expect(savePortfolio).toHaveBeenCalledTimes(1));
-    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([70]);
+    expect(savePortfolio).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([1000]);
     expect(result.current.goals.map((g) => g.name)).toEqual(['House deposit']);
   });
 
@@ -1811,6 +1812,48 @@ describe('The goals an import keeps', () => {
     await act(async () => { release(); await importing; });
     expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([70]);
     expect(JSON.parse(localStorage.getItem('portfolio-data')!).goals).toEqual([]);
+  });
+});
+
+describe('A shared portfolio that has not opened', () => {
+  const addCar = (p: Portfolio) => p.addMeasurement([{ name: 'Car', value: 50, currency: 'EUR' }], { date: new Date(2026, 0, 31) });
+
+  // Value: protects=an entry made before the portfolio shows can't replace that day's stored entries;
+  // fails_when=edits are taken while the switch is still reading, so a day loses the sources the form couldn't list;
+  // why_new=the refusal tests above are about Personal; seam=none; no_claim=real request timing (portfolios mocked; unit only)
+  it('takes no edit until it is on screen', async () => {
+    const { result } = await openPersonal();
+    const read = deferred();
+    vi.mocked(fetchPortfolio).mockImplementation(async () => { await read.promise; return joint(); });
+    let switching!: Promise<void>;
+    act(() => { switching = result.current.switchPortfolio('p1'); });
+    let kept: unknown;
+    act(() => { kept = addCar(result.current); });
+    expect(kept).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith(expect.stringMatching(/hasn't finished loading/), { id: 'portfolio-loading' });
+    await act(async () => { read.resolve(); await switching; });
+    expect(savePortfolio).not.toHaveBeenCalled();
+    expect(result.current.data?.facts.map((f) => f.idSource)).toEqual(['House']);
+    await act(async () => { kept = result.current.updateMeasurement(result.current.data!.facts[0].date, 'House', { sourceVl: 1100 }); });
+    expect(kept).toBe(true);
+    await waitFor(() => expect(savePortfolio).toHaveBeenCalledTimes(1));
+  });
+
+  // Value: protects=a portfolio that failed to open takes no edit over entries it couldn't show, and picking it again opens it;
+  // fails_when=the failed switch leaves the empty screen editable, or picking the same portfolio does nothing because it counts as open;
+  // why_new=the test above has the read succeed; seam=none; no_claim=none
+  it('takes none after a failed switch either, until it is picked again', async () => {
+    const { result } = await openPersonal();
+    vi.mocked(fetchPortfolio).mockRejectedValueOnce(new Error('network error'));
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    let kept: unknown;
+    await act(async () => { kept = addCar(result.current); });
+    expect(kept).toBe(false);
+    expect(savePortfolio).not.toHaveBeenCalled();
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    expect(result.current.data?.facts.map((f) => f.idSource)).toEqual(['House']);
+    await act(async () => { kept = addCar(result.current); });
+    expect(kept).toBe(true);
   });
 });
 

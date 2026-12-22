@@ -90,6 +90,21 @@ describe('applyOp', () => {
   });
 });
 
+describe('editing something that is gone', () => {
+  // Value: protects=an edit to an entry or goal someone else removed is reported, on the spot and when an unsaved edit is replayed;
+  // fails_when=it passes for an edit that changed nothing, so the form says it was saved or the replay drops it silently;
+  // why_new=the edit tests above only edit what exists; seam=none; no_claim=how the messages show (PortfolioContext and MeasurementHistoryModal tests)
+  it.each([
+    ['entry', { type: 'updateEntry', date: day(9), idSource: 'Savings', patch: { sourceVl: 1 } }],
+    ['goal', { type: 'updateGoal', id: 'gone', patch: { name: 'Flat' } }],
+  ] as [string, PortfolioOp][])('is refused for an %s, with the reason', (what, op) => {
+    const gone = expect.stringMatching(new RegExp(`${what}.* no longer there`));
+    expect(applyOp(base(), op)).toMatchObject({ changed: false, rejection: gone });
+    expect(applyOp(null, op)).toMatchObject({ changed: false, rejection: gone });
+    expect(replayOps(base(), [op])).toMatchObject({ data: base(), kept: [], dropped: [gone] });
+  });
+});
+
 describe('applying an op twice changes nothing the second time', () => {
   // A save can land while its response is lost; the retry replays ops the
   // stored version already contains.

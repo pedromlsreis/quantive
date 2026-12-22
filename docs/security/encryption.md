@@ -724,7 +724,8 @@ Two people can write the same blob, so a save is a compare-and-swap, and edits a
 
 - Applying an op twice changes nothing, because a save can land while its response is lost.
 - A conflict never moves the stored version back to an older revision than the one the tab already has (a server restored from a backup, say): that version's key may not be the one the tab holds, so the tab keeps retrying until it gives up rather than write over it.
-- An op that no longer applies after a replay is dropped with a message, for example renaming a source to a name the partner just used. Replacing everything (a spreadsheet import, or restoring a version) is dropped rather than replayed, so it cannot silently wipe the other person's edits.
+- An op that no longer applies after a replay is dropped with a message, for example renaming a source to a name the partner just used, or changing an entry the partner deleted. Replacing everything (a spreadsheet import, or restoring a version) is dropped rather than replayed, so it cannot silently wipe the other person's edits.
+- A portfolio refuses edits until its content is on screen, like Personal (§9.2): an entry replaces its whole day, and one made earlier would drop the sources the form couldn't list yet.
 - Fact dates in an extra portfolio are stored as calendar days (`YYYY-MM-DD`) and read as local midnight, so partners in different time zones see the same day.
 - A partner's saves appear when the window regains focus; there is no realtime channel.
 - Each save keeps the version it replaced (`portfolio_revisions`, last 20). Restoring one saves it as a new version, so the restore can itself be undone.
