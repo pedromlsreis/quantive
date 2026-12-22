@@ -595,6 +595,17 @@ describe('AddMeasurementModal — empty delta', () => {
     expect(delta).toHaveTextContent('+€500');
   });
 
+  // Value: protects=a carried amount is saved exactly as stored until it is edited; fails_when=the row's text, which has two decimals, is saved instead;
+  // why_new=every other seed is a whole amount; seam=none; no_claim=none
+  it('saves a carried amount with more decimals as it was', () => {
+    const seed = singleSourceSeed('Savings');
+    seed.data.facts[0].sourceVl = 1234.567;
+    const { addMeasurement } = setup(true, seed);
+    expect(screen.getByLabelText('Value for Savings')).toHaveValue('1234.57');
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement).toHaveBeenCalledWith([expect.objectContaining({ name: 'Savings', value: 1234.567 })]);
+  });
+
   it('a carried row shows no change figure until it is edited', () => {
     setup(true, singleSourceSeed('Savings'));
     expect(document.querySelector('.q-src-row-delta')).toHaveTextContent('');

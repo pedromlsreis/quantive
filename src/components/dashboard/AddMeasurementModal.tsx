@@ -15,7 +15,7 @@ import { Sparkline } from '@/components/charts/Sparkline';
 import { Notice } from '@/components/ui/Notice';
 import { HelpHint } from '@/components/ui/help-hint';
 import { Delta } from '@/components/dashboard/Delta';
-import { sanitizeSourceName, parseLocalizedNumber, toEditable } from '@/lib/utils';
+import { isAsFilled, sanitizeSourceName, parseLocalizedNumber, toEditable } from '@/lib/utils';
 import { analytics } from '@/lib/analytics';
 import { ago, formatDate, formatDateShort, money, pct, type FmtCtx } from '@/lib/formatters';
 import { CURRENCIES, type CurrencyConfig } from '@/lib/currencies';
@@ -460,7 +460,8 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
     let newSourceCount = 0;
 
     for (const r of rows) {
-      const num = parseEntry(values[rowKey(r)]);
+      const key = rowKey(r);
+      const num = isAsFilled(values[key], baseline[key], locale) ? baseline[key] : parseEntry(values[key]);
       if (num == null) continue;
       if (r.kind === 'new') newSourceCount++;
       const name = r.kind === 'existing' ? r.meta.idSource : r.source.name;

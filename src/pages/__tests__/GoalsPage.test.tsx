@@ -91,8 +91,8 @@ describe('Goals page', () => {
     expect(toast.info).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^The goal form closed.*nothing was saved/i));
   });
 
-  // Value: protects=a goal's amount isn't multiplied by a thousand when something else about it is edited;
-  // fails_when=the form shows three decimals after a point, which reads back as a thousands group;
+  // Value: protects=a goal's amount stays exactly as stored when something else about it is edited;
+  // fails_when=the form's text, which is rounded or could read as a thousands group, is stored instead;
   // why_new=the tests above use a whole amount; seam=none; no_claim=none
   it('keeps an amount with three decimals when only the name changes', () => {
     updateGoal.mockReturnValue(true);
@@ -100,6 +100,6 @@ describe('Goals page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit House deposit' }));
     fireEvent.change(screen.getByLabelText('Goal name'), { target: { value: 'Flat deposit' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    expect(updateGoal.mock.calls[0][1].targetAmount).toBeCloseTo(1234.57, 2);
+    expect(updateGoal.mock.calls[0][1].targetAmount).toBe(1234.567);
   });
 });

@@ -35,14 +35,21 @@ export function sanitizeSourceName(raw: string): { value: string; error?: string
  * {@link parseLocalizedNumber} reads back: plain digits and an ASCII minus,
  * with only the decimal separator taken from the locale. No grouping, and two
  * decimals at most, since a lone separator with three digits after it reads as
- * a thousands group. An amount with more decimals is stored rounded once its
- * form is saved.
+ * a thousands group.
  */
 export function toEditable(value: number, locale: string): string {
   if (!Number.isFinite(value)) return '';
   const plain = value.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 2 });
   const usesComma = (1.5).toLocaleString(locale, { numberingSystem: 'latn' }).includes(',');
   return usesComma ? plain.replace('.', ',') : plain;
+}
+
+/**
+ * True while a form's text is as {@link toEditable} filled it in. The form then
+ * saves the stored amount, which can have more decimals than the text.
+ */
+export function isAsFilled(text: string, stored: number | undefined, locale: string): boolean {
+  return stored != null && text === toEditable(stored, locale);
 }
 
 /**

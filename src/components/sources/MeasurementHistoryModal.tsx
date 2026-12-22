@@ -9,7 +9,7 @@ import { usePortfolio } from '@/contexts/PortfolioContext';
 import { useCurrency, type CurrencyCode } from '@/contexts/CurrencyContext';
 import { useFxRates } from '@/hooks/useFxRates';
 import { CURRENCIES, CURRENCY_CODES } from '@/lib/currencies';
-import { parseLocalizedNumber, toEditable } from '@/lib/utils';
+import { isAsFilled, parseLocalizedNumber, toEditable } from '@/lib/utils';
 import { formatDate, money } from '@/lib/formatters';
 import {
   AlertDialog,
@@ -266,7 +266,7 @@ function EditMeasurementModal({ row, idSource, onClose, onSubmit }: EditMeasurem
   // Live conversion preview when the user changes the currency. Helps catch
   // currency typos before saving — the dashboard would otherwise re-anchor
   // the historical value at the wrong base.
-  const parsed = parseLocalizedNumber(amount);
+  const parsed = isAsFilled(amount, row.sourceVl, f.ctx.locale) ? row.sourceVl : parseLocalizedNumber(amount);
   const parsedNum = typeof parsed === 'number' ? parsed : NaN;
   const previewInDisplay = useMemo(() => {
     if (!Number.isFinite(parsedNum)) return null;

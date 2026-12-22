@@ -7,7 +7,7 @@ import { useModalLayer } from '@/hooks/useModalLayer';
 import { useCurrency, type CurrencyCode } from '@/contexts/CurrencyContext';
 import { CURRENCIES, CURRENCY_CODES } from '@/lib/currencies';
 import { useFormat } from '@/hooks/useFormat';
-import { parseLocalizedNumber, toEditable } from '@/lib/utils';
+import { isAsFilled, parseLocalizedNumber, toEditable } from '@/lib/utils';
 
 interface GoalFormProps {
   open: boolean;
@@ -96,7 +96,7 @@ export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
       setError('Give the goal a short name so you can recognise it later.');
       return;
     }
-    const parsed = parseLocalizedNumber(amount);
+    const parsed = isAsFilled(amount, goal?.targetAmount, locale) ? goal.targetAmount : parseLocalizedNumber(amount);
     if (typeof parsed === 'string' || !Number.isFinite(parsed) || parsed <= 0) {
       setError('Enter a target amount above zero.');
       return;

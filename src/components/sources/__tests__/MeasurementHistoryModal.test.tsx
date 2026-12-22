@@ -150,8 +150,8 @@ describe('MeasurementHistoryModal', () => {
     expect(screen.queryByLabelText('Entry value')).toBeNull();
   });
 
-  // Value: protects=an entry's value isn't multiplied by a thousand when only its currency is edited;
-  // fails_when=the form shows three decimals after a point, which reads back as a thousands group;
+  // Value: protects=an entry's value stays exactly as stored when only its currency is edited;
+  // fails_when=the form's text, which is rounded or could read as a thousands group, is stored instead;
   // why_new=the tests above use whole values; seam=none; no_claim=none
   it('keeps a value with three decimals when only the currency changes', () => {
     const { updateMeasurement } = setupPortfolio([
@@ -161,7 +161,7 @@ describe('MeasurementHistoryModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /Edit entry from 15 Jan 2026/ }));
     fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'USD' } });
     fireEvent.click(screen.getByRole('button', { name: /Save changes/ }));
-    expect(updateMeasurement.mock.calls[0][2].sourceVl).toBeCloseTo(1234.57, 2);
+    expect(updateMeasurement.mock.calls[0][2].sourceVl).toBe(1234.567);
   });
 
   it('opens the delete confirm dialog and calls deleteMeasurement on confirm', () => {
