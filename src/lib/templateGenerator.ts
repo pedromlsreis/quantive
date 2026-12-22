@@ -79,10 +79,11 @@ export async function buildTemplateWorkbook(): Promise<ArrayBuffer> {
   factsHeader.getCell(3).note = 'Balance value. Numbers only — no currency symbols.';
   factsHeader.getCell(4).note = 'ISO 3-letter currency code: EUR, USD, GBP, BRL…';
 
-  factsSheet.addRow({ date: new Date(2024, 0, 1), idSource: 'Savings Account', sourceVl: 15000, currency: 'EUR' });
-  factsSheet.addRow({ date: new Date(2024, 0, 1), idSource: 'ETF World', sourceVl: 25000, currency: 'USD' });
-  factsSheet.addRow({ date: new Date(2024, 1, 1), idSource: 'Savings Account', sourceVl: 15100, currency: 'EUR' });
-  factsSheet.addRow({ date: new Date(2024, 1, 1), idSource: 'ETF World', sourceVl: 25400, currency: 'USD' });
+  // Date-only strings, so the cells hold UTC midnight (see exporter.ts).
+  factsSheet.addRow({ date: new Date('2024-01-01'), idSource: 'Savings Account', sourceVl: 15000, currency: 'EUR' });
+  factsSheet.addRow({ date: new Date('2024-01-01'), idSource: 'ETF World', sourceVl: 25000, currency: 'USD' });
+  factsSheet.addRow({ date: new Date('2024-02-01'), idSource: 'Savings Account', sourceVl: 15100, currency: 'EUR' });
+  factsSheet.addRow({ date: new Date('2024-02-01'), idSource: 'ETF World', sourceVl: 25400, currency: 'USD' });
 
   // ---------------------------------------------------------------------------
   // ref sheet

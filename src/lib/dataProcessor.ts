@@ -78,12 +78,21 @@ function sheetToObjects(worksheet: ExcelJS.Worksheet): Record<string, unknown>[]
  * Handles Date objects, Excel serial numbers, and date strings.
  */
 function parseDate(val: unknown): Date {
-  if (val instanceof Date) return val;
+  if (val instanceof Date) return localDay(val);
   if (typeof val === 'number') {
     // Excel serial date: days since 1900-01-01 (with the 1900 leap year bug)
-    return new Date((val - 25569) * 86400 * 1000);
+    return localDay(new Date((val - 25569) * 86400 * 1000));
   }
-  return new Date(String(val));
+  return localDay(new Date(String(val)));
+}
+
+/**
+ * A cell without a time, or a YYYY-MM-DD text, is a calendar day but arrives as
+ * UTC midnight; entries sit at local midnight. Any other time is kept: files
+ * exported before 2026-12-22 hold local midnight itself.
+ */
+function localDay(d: Date): Date {
+  return d.getTime() % 86_400_000 === 0 ? new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : d;
 }
 
 /**

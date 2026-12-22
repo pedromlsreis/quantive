@@ -6,6 +6,7 @@
 
 import ExcelJS from 'exceljs';
 import { format } from 'date-fns';
+import { toIsoDate } from './fxConvert';
 import type { PortfolioData } from './types';
 
 /**
@@ -23,8 +24,19 @@ export async function buildPortfolioWorkbook(data: PortfolioData): Promise<Array
     { header: 'SOURCE_VL', key: 'sourceVl', width: 14 },
     { header: 'CURRENCY', key: 'currency', width: 10 },
   ];
+  // A day an older version stored at two times counts at the later one
+  // (allPortfolios.ts), so only that is written: both would add up on import.
+  const countedTime = new Map<string, number>();
   for (const f of data.facts) {
-    factsSheet.addRow({ date: f.date, idSource: f.idSource, sourceVl: f.sourceVl, currency: f.currency });
+    const day = toIsoDate(f.date);
+    countedTime.set(day, Math.max(countedTime.get(day) ?? -Infinity, f.date.getTime()));
+  }
+  for (const f of data.facts) {
+    const day = toIsoDate(f.date);
+    if (f.date.getTime() !== countedTime.get(day)) continue;
+    // A cell holds no time zone and ExcelJS writes UTC, so the day goes in as
+    // UTC midnight (what `new Date` makes of YYYY-MM-DD).
+    factsSheet.addRow({ date: new Date(day), idSource: f.idSource, sourceVl: f.sourceVl, currency: f.currency });
   }
   // Format the DATE column as YYYY-MM-DD for clean Excel display
   factsSheet.getColumn('date').numFmt = 'yyyy-mm-dd';

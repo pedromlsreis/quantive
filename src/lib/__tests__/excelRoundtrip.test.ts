@@ -5,7 +5,8 @@
  * alone would miss.
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import ExcelJS from 'exceljs';
 import { buildPortfolioWorkbook } from '@/lib/exporter';
 import { buildTemplateWorkbook } from '@/lib/templateGenerator';
 import { parsePortfolioExcel } from '@/lib/dataProcessor';
@@ -25,6 +26,15 @@ const sample: PortfolioData = {
   goals: [],
 };
 
+/** The DATE cells of the facts sheet as stored, in UTC: what Excel shows. */
+async function dateCells(buf: ArrayBuffer): Promise<string[]> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buf);
+  return wb.getWorksheet('facts').getColumn(1).values.filter((v) => v instanceof Date).map((v) => (v as Date).toISOString());
+}
+
+afterEach(() => { vi.unstubAllEnvs(); });
+
 describe('Excel round-trip: export → parse', () => {
   it('preserves all fact rows', async () => {
     const buf = await buildPortfolioWorkbook(sample);
@@ -42,6 +52,29 @@ describe('Excel round-trip: export → parse', () => {
       expect(f.date.getTime()).toBe(expected.date.getTime());
       expect(f.currency).toBe(expected.currency);
     });
+  });
+
+  // Value: protects=a spreadsheet opened in Excel shows the day of each entry, and importing it brings the same day back;
+  // fails_when=a local midnight is written as its UTC time, which Excel shows as the evening before east of UTC;
+  // why_new=the round trip above undoes the shift it wrote; seam=none; no_claim=how Excel itself draws the cell (cell value only)
+  it.each(['Europe/Berlin', 'America/New_York'])('writes the day of each entry in %s', async (zone) => {
+    vi.stubEnv('TZ', zone);
+    const facts = [{ date: new Date(2026, 0, 15), idSource: 'Savings', sourceVl: 1, currency: 'EUR' as const }];
+    const exported = await buildPortfolioWorkbook({ ...sample, facts });
+    expect(await dateCells(exported)).toEqual(['2026-01-15T00:00:00.000Z']);
+    expect((await parsePortfolioExcel(exported)).facts).toEqual(facts);
+    expect(await dateCells(await buildTemplateWorkbook())).toEqual([
+      '2024-01-01T00:00:00.000Z', '2024-01-01T00:00:00.000Z', '2024-02-01T00:00:00.000Z', '2024-02-01T00:00:00.000Z',
+    ]);
+  });
+
+  // Value: protects=a day an older version stored twice (the import at UTC midnight, an entry at local midnight) isn't added up when its export is imported;
+  // fails_when=both rows are written under the one day;
+  // why_new=every other fact here is alone on its day and source; seam=none; no_claim=which of the two is right: the app counts the later one
+  it('writes only the value that counts for a day stored at two times', async () => {
+    const at = (hour: number, sourceVl: number) => ({ date: new Date(2026, 0, 15, hour), idSource: 'Savings', sourceVl, currency: 'EUR' as const });
+    const { facts } = await parsePortfolioExcel(await buildPortfolioWorkbook({ ...sample, facts: [at(1, 100), at(0, 200)] }));
+    expect(facts).toMatchObject([{ date: new Date(2026, 0, 15), sourceVl: 100 }]);
   });
 
   it('defaults missing CURRENCY column to EUR (back-compat with pre-multi-currency files)', async () => {
