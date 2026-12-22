@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyOp, REPLACE_DROPPED, replayOps, type PortfolioOp } from '../portfolioOps';
 import type { PortfolioData } from '../types';
 
 const day = (d: number) => new Date(2026, 8, d);
+
+afterEach(() => { vi.unstubAllEnvs(); });
 
 function base(): PortfolioData {
   return {
@@ -35,6 +37,35 @@ describe('applyOp', () => {
   it('replaces the whole day when the day already has entries', () => {
     const r = applyOp(base(), { type: 'addEntries', date: day(1), entries: [{ name: 'Savings', value: 1200, currency: 'EUR' }] });
     expect(values(r.data)).toEqual(['1:Savings=1200']);
+  });
+
+  // Value: protects=an import keeps the goals of the portfolio it lands in, while a restored version brings its own;
+  // fails_when=replaceAll ignores keepGoals, or keeps the current goals without it;
+  // why_new=the replay test below only covers dropping a replaceAll; seam=none; no_claim=which caller sets keepGoals (unit only)
+  it('replaces everything, keeping the goals only when asked to', () => {
+    const data = { facts: [], refSources: [], goals: [] };
+    expect(applyOp(base(), { type: 'replaceAll', data, keepGoals: true }).data?.goals).toEqual(base().goals);
+    expect(applyOp(base(), { type: 'replaceAll', data }).data?.goals).toEqual([]);
+    expect(applyOp(null, { type: 'replaceAll', data, keepGoals: true }).data?.goals).toEqual([]);
+  });
+
+  // Value: protects=a correction to a day an old import brought in counts, instead of sitting beside the imported value, which charts then prefer;
+  // fails_when=a day's entries are matched by their exact time: imports were stored at UTC midnight, entries at local midnight;
+  // why_new=the replacement test above stores its day at local midnight; seam=none; no_claim=new imports (dataProcessor.parsing.test.ts)
+  it('replaces a day stored at another time of the same day', () => {
+    const stored = { ...base(), facts: base().facts.map((f) => ({ ...f, date: new Date(2026, 8, 1, 2) })) };
+    const r = applyOp(stored, { type: 'addEntries', date: day(1), entries: [{ name: 'Savings', value: 1200, currency: 'EUR' }] });
+    expect(values(r.data)).toEqual(['1:Savings=1200']);
+  });
+
+  // Value: protects=an entry made in the Americas leaves the next day's imported values alone; fails_when=an old import's UTC midnight is read as a local time, which is the evening before there;
+  // why_new=the test above runs where both times fall on one day; seam=none; no_claim=none
+  it('matches an old import by the day its sheet said', () => {
+    vi.stubEnv('TZ', 'America/New_York');
+    const old = { ...base(), facts: [{ date: new Date('2026-02-01'), idSource: 'Savings', sourceVl: 110, currency: 'EUR' as const }] };
+    const enter = (date: Date) => applyOp(old, { type: 'addEntries', date, entries: [{ name: 'Savings', value: 100, currency: 'EUR' }] }).data!.facts.map((f) => f.sourceVl);
+    expect(enter(new Date(2026, 0, 31))).toEqual([110, 100]);
+    expect(enter(new Date(2026, 1, 1))).toEqual([100]);
   });
 
   it('starts a portfolio from nothing', () => {
@@ -77,6 +108,21 @@ describe('applyOp', () => {
     expect(applyOp(added.data, { type: 'updateGoal', id: 'g2', patch: { name: ' Van ' } }).data?.goals[1].name).toBe('Van');
     const archived = applyOp(added.data, { type: 'archiveGoal', id: 'g1', archivedAt: '2026-09-30T00:00:00Z' });
     expect(archived.data?.goals[0].archivedAt).toBe('2026-09-30T00:00:00Z');
+  });
+});
+
+describe('editing something that is gone', () => {
+  // Value: protects=an edit to an entry or goal someone else removed is reported, on the spot and when an unsaved edit is replayed;
+  // fails_when=it passes for an edit that changed nothing, so the form says it was saved or the replay drops it silently;
+  // why_new=the edit tests above only edit what exists; seam=none; no_claim=how the messages show (PortfolioContext and MeasurementHistoryModal tests)
+  it.each([
+    ['entry', { type: 'updateEntry', date: day(9), idSource: 'Savings', patch: { sourceVl: 1 } }],
+    ['goal', { type: 'updateGoal', id: 'gone', patch: { name: 'Flat' } }],
+  ] as [string, PortfolioOp][])('is refused for an %s, with the reason', (what, op) => {
+    const gone = expect.stringMatching(new RegExp(`${what}.* no longer there`));
+    expect(applyOp(base(), op)).toMatchObject({ changed: false, rejection: gone });
+    expect(applyOp(null, op)).toMatchObject({ changed: false, rejection: gone });
+    expect(replayOps(base(), [op])).toMatchObject({ data: base(), kept: [], dropped: [gone] });
   });
 });
 
@@ -131,6 +177,37 @@ describe('replayOps', () => {
     expect(r.dropped).toEqual(['A source called "Emergency fund" already exists. Pick another name.']);
     expect(r.kept.map((op) => op.type)).toEqual(['updateGoal']);
     expect(r.data?.goals[0].name).toBe('Flat');
+  });
+
+  it('still reports an edit to an entry someone else removed, whatever came after it', () => {
+    const theirs = applyOp(base(), { type: 'deleteEntry', date: day(1), idSource: 'Savings' }).data;
+    const r = replayOps(theirs, [
+      { type: 'updateEntry', date: day(1), idSource: 'Savings', patch: { sourceVl: 1050 } },
+      { type: 'renameSource', from: 'Savings', to: 'Emergency fund' },
+    ]);
+    expect(r.dropped).toEqual([expect.stringMatching(/no longer there/)]);
+  });
+
+  // Value: protects=a partner's value under a name you were about to rename to is never replaced by yours;
+  // fails_when=a replayed edit follows its later rename although the source still has its old name;
+  // why_new=nobody has the new name in the test above; seam=none; no_claim=none
+  it("leaves a partner's entry alone when the rename has not happened", () => {
+    const theirs = applyOp(base(), { type: 'addEntries', date: day(1), entries: [{ name: 'Cash', value: 900, currency: 'EUR' }] }).data;
+    const r = replayOps(theirs, [
+      { type: 'updateEntry', date: day(1), idSource: 'Savings', patch: { sourceVl: 2 } },
+      { type: 'renameSource', from: 'Savings', to: 'Cash' },
+    ]);
+    expect(values(r.data)).toEqual(['1:Cash=900']);
+    expect(r.dropped).toEqual([expect.stringMatching(/no longer there/), expect.stringMatching(/already exists/)]);
+  });
+
+  // Value: protects=a change to a source someone else renamed is reported instead of vanishing;
+  // fails_when=updating a source that isn't there counts as nothing to change;
+  // why_new=the tests above report entries, goals and renames only; seam=none; no_claim=none
+  it('reports a change to a source someone else renamed', () => {
+    const theirs = applyOp(base(), { type: 'renameSource', from: 'Savings', to: 'Emergency fund' }).data;
+    const r = replayOps(theirs, [{ type: 'updateSource', idSource: 'Savings', patch: { isPaused: true } }]);
+    expect(r).toMatchObject({ data: theirs, kept: [], dropped: [expect.stringMatching(/source.*no longer there/)] });
   });
 
   it('drops a replace-everything op rather than wiping the other edits', () => {

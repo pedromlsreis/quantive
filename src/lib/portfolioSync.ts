@@ -6,8 +6,10 @@
  * (`pending`, as ops). What the user sees is base plus pending. One write
  * runs at a time, each a compare-and-swap on the base's revision:
  *   - ok: the written content becomes the base and those ops are done;
- *   - conflict: someone else saved first. Fetch their version, replay the
- *     pending ops on top (portfolioOps.replayOps), and write again;
+ *   - conflict: someone else saved first, or an earlier write landed and its
+ *     answer was lost (`landedCount`). Fetch the stored version, replay the
+ *     pending ops it doesn't have yet on top (portfolioOps.replayOps), and
+ *     write again;
  *   - forbidden: access is gone. Pending ops are discarded.
  *
  * A key rotation is a write too, so it queues behind any save in flight
@@ -17,6 +19,7 @@
  */
 
 import { isTransientError } from './cloudSync';
+import { toIsoDate } from './fxConvert';
 import { applyOp, replayOps, type OpResult, type PortfolioOp } from './portfolioOps';
 import type { ExtraPortfolioMeta, SaveOutcome } from './portfolios';
 import type { PortfolioData } from './types';
@@ -42,6 +45,8 @@ export interface PortfolioSyncDeps {
   rotate(meta: ExtraPortfolioMeta, data: PortfolioData | null): Promise<RotateOutcome>;
   /** The stored version, decrypted. null when the portfolio is gone or the user lost access. */
   fetch(): Promise<SyncDoc | null>;
+  /** An earlier version than `latest`, decrypted. null when it isn't kept any more. */
+  fetchVersion(latest: ExtraPortfolioMeta, revision: number): Promise<SyncDoc | null>;
   /** The view changed without a local edit: pending ops replayed on newer content. */
   onView(doc: SyncDoc): void;
   /** A write landed. meta carries the new revision, and the new epoch after a rotation. */
@@ -59,6 +64,16 @@ type SyncOp = PortfolioOp | RenameOp;
 
 const isRename = (op: SyncOp): op is RenameOp => op.type === 'renamePortfolio';
 
+/** A version's name and content as text, whatever order its fields are in. Days as stored, without a time. */
+function contentText({ meta, data }: SyncDoc): string {
+  const facts = data?.facts.map((f) => ({ ...f, date: toIsoDate(f.date) })) ?? [];
+  return JSON.stringify({ refSources: [], goals: [], ...data, facts, name: meta.name }, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value,
+  );
+}
+
 /** Writes that lose the compare-and-swap this many times in a row give up until the next edit or retry. */
 export const MAX_CONFLICTS = 5;
 const RETRY_DELAY_MS = 2000;
@@ -67,6 +82,8 @@ export class PortfolioSync {
   private base: SyncDoc;
   private view: SyncDoc;
   private pending: SyncOp[] = [];
+  /** Writes on top of `base` that got no answer, with how many pending ops each held. One may have landed. */
+  private unanswered: Array<{ doc: SyncDoc; count: number }> = [];
   private rotationWanted = false;
   private running: Promise<FlushResult> | null = null;
   private disposed = false;
@@ -107,7 +124,8 @@ export class PortfolioSync {
 
   /**
    * Newer stored content, from a reload or a refetch on focus. Refused while
-   * a write is running: that write's own conflict handling will rebase.
+   * a write is running, or one got no answer and may be part of that content:
+   * the write's own conflict handling will rebase.
    */
   adopt(latest: SyncDoc): boolean {
     if (this.running || this.disposed) return false;
@@ -118,7 +136,11 @@ export class PortfolioSync {
       this.view = { meta: { ...latest.meta, name: this.view.meta.name }, data: this.view.data };
       return true;
     }
-    this.rebase(latest);
+    if (this.unanswered.length > 0) {
+      void this.flush();
+      return false;
+    }
+    this.rebase(latest, 0);
     return true;
   }
 
@@ -159,8 +181,9 @@ export class PortfolioSync {
 
       let outcome: SaveOutcome | RotateOutcome;
       try {
-        outcome = await this.withRetry<SaveOutcome | RotateOutcome>(() =>
-          rotating ? this.deps.rotate(meta, target.data) : this.deps.save(meta, target.data),
+        outcome = await this.withRetry<SaveOutcome | RotateOutcome>(
+          () => (rotating ? this.deps.rotate(meta, target.data) : this.deps.save(meta, target.data)),
+          () => this.unanswered.push({ doc: target, count }),
         );
       } catch (e) {
         return this.fail(e);
@@ -176,6 +199,7 @@ export class PortfolioSync {
           rotationDue: rotating ? false : meta.rotationDue,
         };
         this.base = { meta: saved, data: target.data };
+        this.unanswered = [];
         this.pending = this.pending.slice(count);
         if (rotating) this.rotationWanted = false;
         this.view = { meta: { ...saved, name: this.view.meta.name }, data: this.view.data };
@@ -187,8 +211,10 @@ export class PortfolioSync {
         conflicts += 1;
         if (conflicts > MAX_CONFLICTS) return this.fail(new Error('portfolio save kept conflicting'));
         let latest: SyncDoc | null;
+        let landed: number;
         try {
           latest = await this.deps.fetch();
+          landed = latest ? await this.landedCount(latest) : 0;
         } catch (e) {
           return this.fail(e);
         }
@@ -198,7 +224,7 @@ export class PortfolioSync {
         // restored from a backup, say): its key may not be the one held, so a
         // save on top of it could land unreadable. Retry until conflicts run out.
         if (latest.meta.revision < this.base.meta.revision) continue;
-        this.rebase(latest);
+        this.rebase(latest, landed);
         this.deps.onView(this.view);
         continue;
       }
@@ -215,20 +241,39 @@ export class PortfolioSync {
     return 'synced';
   }
 
-  private rebase(latest: SyncDoc): void {
+  /**
+   * How many pending ops an unanswered write already stored. It can only have
+   * landed as the version right after `base`, whoever saved since. Replaying
+   * those ops would undo a partner's later change to the same entry, or store
+   * one twice (a delete, its undo and a rename, say).
+   */
+  private async landedCount(latest: SyncDoc): Promise<number> {
+    const next = this.base.meta.revision + 1;
+    if (this.unanswered.length === 0 || latest.meta.revision < next) return 0;
+    const version = latest.meta.revision === next ? latest : await this.deps.fetchVersion(latest.meta, next);
+    if (!version) return 0;
+    const stored = contentText(version);
+    return this.unanswered.find(({ doc }) => contentText(doc) === stored)?.count ?? 0;
+  }
+
+  /** Moves onto `latest`, which already holds the first `landed` pending ops. */
+  private rebase(latest: SyncDoc, landed: number): void {
     this.base = latest;
-    const replay = replayOps(latest.data, this.pending.filter((op): op is PortfolioOp => !isRename(op)));
-    const renames = this.pending.filter(isRename);
+    this.unanswered = [];
+    const unsaved = this.pending.slice(landed);
+    const replay = replayOps(latest.data, unsaved.filter((op): op is PortfolioOp => !isRename(op)));
+    const renames = unsaved.filter(isRename);
     const name = renames.length > 0 ? renames[renames.length - 1].name : latest.meta.name;
     this.pending = [...replay.kept, ...renames];
     this.view = { meta: { ...latest.meta, name }, data: replay.data };
     if (replay.dropped.length > 0) this.deps.onDropped(replay.dropped);
   }
 
-  private async withRetry<T>(write: () => Promise<T>): Promise<T> {
+  private async withRetry<T>(write: () => Promise<T>, onNoAnswer: () => void): Promise<T> {
     try {
       return await write();
     } catch (e) {
+      onNoAnswer();
       if (!isTransientError(e)) throw e;
       await this.deps.delay(RETRY_DELAY_MS);
       // Disposed meanwhile (a sign-out, say): the retry would write as whoever holds the tab now.

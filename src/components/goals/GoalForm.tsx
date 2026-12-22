@@ -6,19 +6,21 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useModalLayer } from '@/hooks/useModalLayer';
 import { useCurrency, type CurrencyCode } from '@/contexts/CurrencyContext';
 import { CURRENCIES, CURRENCY_CODES } from '@/lib/currencies';
-import { parseLocalizedNumber } from '@/lib/utils';
+import { useFormat } from '@/hooks/useFormat';
+import { isAsFilled, parseLocalizedNumber, toEditable } from '@/lib/utils';
 
 interface GoalFormProps {
   open: boolean;
   /** When provided, the form prefills + saves via updateGoal; otherwise addGoal. */
   goal: Goal | null;
   onClose: () => void;
+  /** Returns false when the goal wasn't kept: the form stays open with what was typed. */
   onSubmit: (input: {
     name: string;
     targetAmount: number;
     targetCurrency: CurrencyCode;
     targetDate: string;
-  }) => void;
+  }) => boolean;
 }
 
 function isoDateInputToday(): string {
@@ -49,6 +51,9 @@ function tomorrowIso(): string {
 
 export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
   const { currency: displayCurrency } = useCurrency();
+  const { locale } = useFormat().ctx;
+  // Before the trap: on close it lifts `inert` first, so focus can go back to the page.
+  useModalLayer(open, onClose);
   const trapRef = useFocusTrap<HTMLDivElement>(open, {
     initialFocus: () => document.getElementById('goal-name'),
   });
@@ -63,7 +68,7 @@ export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
     if (!open) return;
     if (goal) {
       setName(goal.name);
-      setAmount(String(goal.targetAmount));
+      setAmount(toEditable(goal.targetAmount, locale));
       setCurrency(goal.targetCurrency);
       setTargetDate(goal.targetDate);
     } else {
@@ -73,9 +78,7 @@ export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
       setTargetDate(isoDateInputToday());
     }
     setError(null);
-  }, [open, goal, displayCurrency.code]);
-
-  useModalLayer(open, onClose);
+  }, [open, goal, displayCurrency.code, locale]);
 
   // A stray backdrop click must not discard a half-written goal; the close
   // button and Escape always close.
@@ -93,7 +96,7 @@ export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
       setError('Give the goal a short name so you can recognise it later.');
       return;
     }
-    const parsed = parseLocalizedNumber(amount);
+    const parsed = isAsFilled(amount, goal?.targetAmount, locale) ? goal.targetAmount : parseLocalizedNumber(amount);
     if (typeof parsed === 'string' || !Number.isFinite(parsed) || parsed <= 0) {
       setError('Enter a target amount above zero.');
       return;
@@ -102,7 +105,9 @@ export function GoalForm({ open, goal, onClose, onSubmit }: GoalFormProps) {
       setError('Pick a target date after today.');
       return;
     }
-    onSubmit({ name: trimmed, targetAmount: parsed, targetCurrency: currency, targetDate });
+    if (!onSubmit({ name: trimmed, targetAmount: parsed, targetCurrency: currency, targetDate })) {
+      setError("This goal wasn't saved. What you typed is still here.");
+    }
   };
 
   if (!open) return null;

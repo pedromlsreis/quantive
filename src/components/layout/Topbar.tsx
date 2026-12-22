@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Plus, LogIn, UserPlus, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePortfolio } from '@/contexts/PortfolioContext';
@@ -21,8 +21,9 @@ export function Topbar({
   onFeedback: () => void;
 }) {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { user } = useAuth();
-  const { data, isMockData, clearData, readOnlyReason } = usePortfolio();
+  const { data, isMockData, leaveDemo, readOnlyReason } = usePortfolio();
   const { privacyMode, setPrivacyMode } = usePreferences();
 
   // One primary action per state. Guests on the demo keep the sign-up path;
@@ -33,13 +34,20 @@ export function Topbar({
           label: 'Use my own numbers',
           Icon: Plus,
           onClick: () => {
-            clearData();
+            leaveDemo();
             navigate('/dashboard');
             onAdd();
           },
         }
       : { label: 'Sign up to track yours', Icon: UserPlus, onClick: onSignUp }
     : { label: 'Add entry', Icon: Plus, onClick: onAdd };
+
+  // One primary per screen: without entries, these pages show an empty state
+  // with its own first-entry action (Sources only while it has none to list).
+  const pageOffersFirstEntry = !data || (!data.facts.length && (
+    ['/dashboard', '/performance', '/allocations', '/forecast'].includes(pathname)
+    || (pathname === '/sources' && !data.refSources.length)
+  ));
 
   return (
     <header className="q-topbar">
@@ -87,9 +95,8 @@ export function Topbar({
           </button>
         )}
 
-        {/* Empty states carry their own first-entry action; one primary per screen.
-            "All portfolios" has nowhere to add an entry to. */}
-        {(data || isMockData) && readOnlyReason !== 'all_portfolios' && <button
+        {/* "All portfolios" has nowhere to add an entry to. */}
+        {(!pageOffersFirstEntry || isMockData) && readOnlyReason !== 'all_portfolios' && <button
           type="button"
           className="q-btn q-btn--primary q-btn--md q-topbar-add"
           onClick={primary.onClick}

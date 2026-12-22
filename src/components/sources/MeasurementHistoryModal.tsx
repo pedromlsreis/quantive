@@ -9,7 +9,7 @@ import { usePortfolio } from '@/contexts/PortfolioContext';
 import { useCurrency, type CurrencyCode } from '@/contexts/CurrencyContext';
 import { useFxRates } from '@/hooks/useFxRates';
 import { CURRENCIES, CURRENCY_CODES } from '@/lib/currencies';
-import { parseLocalizedNumber } from '@/lib/utils';
+import { isAsFilled, parseLocalizedNumber, toEditable } from '@/lib/utils';
 import { formatDate, money } from '@/lib/formatters';
 import {
   AlertDialog,
@@ -199,9 +199,10 @@ export function MeasurementHistoryModal({ open, onOpenChange, idSource }: Measur
           idSource={idSource}
           onClose={() => setEditing(null)}
           onSubmit={(patch) => {
-            updateMeasurement(editing.date, idSource, patch);
+            if (!updateMeasurement(editing.date, idSource, patch)) return false;
             toast.success(`Entry from ${formatDate(editing.date)} updated`);
             setEditing(null);
+            return true;
           }}
         />
       )}
@@ -246,7 +247,8 @@ interface EditMeasurementModalProps {
   row: HistoryRow;
   idSource: string;
   onClose: () => void;
-  onSubmit: (patch: { sourceVl: number; currency: CurrencyCode }) => void;
+  /** Returns false when the change wasn't kept: the form stays open with what was typed. */
+  onSubmit: (patch: { sourceVl: number; currency: CurrencyCode }) => boolean;
 }
 
 function EditMeasurementModal({ row, idSource, onClose, onSubmit }: EditMeasurementModalProps) {
@@ -257,14 +259,14 @@ function EditMeasurementModal({ row, idSource, onClose, onSubmit }: EditMeasurem
   const trapRef = useFocusTrap<HTMLDivElement>(true, { initialFocus: () => valueInputRef.current });
   const f = useFormat();
 
-  const [amount, setAmount] = useState<string>(() => String(row.sourceVl));
+  const [amount, setAmount] = useState<string>(() => toEditable(row.sourceVl, f.ctx.locale));
   const [currency, setCurrency] = useState<CurrencyCode>(row.currency);
   const [error, setError] = useState<string | null>(null);
 
   // Live conversion preview when the user changes the currency. Helps catch
   // currency typos before saving — the dashboard would otherwise re-anchor
   // the historical value at the wrong base.
-  const parsed = parseLocalizedNumber(amount);
+  const parsed = isAsFilled(amount, row.sourceVl, f.ctx.locale) ? row.sourceVl : parseLocalizedNumber(amount);
   const parsedNum = typeof parsed === 'number' ? parsed : NaN;
   const previewInDisplay = useMemo(() => {
     if (!Number.isFinite(parsedNum)) return null;
@@ -283,7 +285,9 @@ function EditMeasurementModal({ row, idSource, onClose, onSubmit }: EditMeasurem
       valueInputRef.current?.select();
       return;
     }
-    onSubmit({ sourceVl: parsed, currency });
+    if (!onSubmit({ sourceVl: parsed, currency })) {
+      setError("This change wasn't saved. What you typed is still here.");
+    }
   };
 
   return createPortal(
@@ -319,7 +323,7 @@ function EditMeasurementModal({ row, idSource, onClose, onSubmit }: EditMeasurem
                     inputMode="decimal"
                     value={amount}
                     onChange={(e) => { setAmount(e.target.value); setError(null); }}
-                    aria-invalid={error ? true : undefined}
+                    aria-invalid={error && typeof parsed === 'string' ? true : undefined}
                     aria-label="Entry value"
                     aria-describedby={error ? 'edit-measurement-error' : undefined}
                     style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}

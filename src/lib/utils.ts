@@ -31,17 +31,25 @@ export function sanitizeSourceName(raw: string): { value: string; error?: string
 }
 
 /**
- * Render a stored numeric value as an editable string that round-trips
- * cleanly back through {@link parseLocalizedNumber}. Grouping is disabled
- * and fraction digits are capped at two: this sidesteps the "1,234" →
- * thousand-grouping heuristic (a lone separator with exactly three trailing
- * digits) that would otherwise re-parse a three-decimal value as an integer.
- * Money is two-decimal in practice, so the cap is lossless. Used to pre-seed
- * carry-forward rows in the Add measurement modal.
+ * A stored amount as the text a form starts with, which
+ * {@link parseLocalizedNumber} reads back: plain digits and an ASCII minus,
+ * with only the decimal separator taken from the locale. No grouping, and two
+ * decimals at most, since a lone separator with three digits after it reads as
+ * a thousands group.
  */
 export function toEditable(value: number, locale: string): string {
   if (!Number.isFinite(value)) return '';
-  return value.toLocaleString(locale, { useGrouping: false, maximumFractionDigits: 2 });
+  const plain = value.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 2 });
+  const usesComma = (1.5).toLocaleString(locale, { numberingSystem: 'latn' }).includes(',');
+  return usesComma ? plain.replace('.', ',') : plain;
+}
+
+/**
+ * True while a form's text is as {@link toEditable} filled it in. The form then
+ * saves the stored amount, which can have more decimals than the text.
+ */
+export function isAsFilled(text: string, stored: number | undefined, locale: string): boolean {
+  return stored != null && text === toEditable(stored, locale);
 }
 
 /**
@@ -64,7 +72,8 @@ export function toEditable(value: number, locale: string): string {
  * discriminated-union narrowing does not fire reliably; `typeof` does.
  */
 export function parseLocalizedNumber(input: string): number | string {
-  const raw = input.trim();
+  // Some locales write a minus as U+2212, so a pasted number can have one.
+  const raw = input.trim().replace(/^\u2212/, '-');
   if (raw === '') return 0;
 
   if (!/^[+-]?[\d.,\s]+$/.test(raw)) {

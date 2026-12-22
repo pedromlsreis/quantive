@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { usePortfolio } from '@/contexts/PortfolioContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { useAuth } from '@/contexts/AuthContext';
 import { useFormat } from '@/hooks/useFormat';
+import { useOpenInView } from '@/hooks/useViewKey';
 import { GoalCard } from '@/components/goals/GoalCard';
 import { GoalForm } from '@/components/goals/GoalForm';
 import { ProGate } from '@/components/billing/UpsellCard';
@@ -20,8 +21,8 @@ const GoalsPage = () => {
   const f = useFormat();
   const hasMilestones = has('milestones');
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
+  // The goal being edited; null inside for a new one.
+  const [form, setForm] = useOpenInView<{ goal: Goal | null }>('goal form');
 
   const currentNetWorth = useMemo(() => latestNetWorth(allSnapshots), [allSnapshots]);
   const snapshotSeries = useMemo(() => allSnapshots.map((s) => ({ date: s.date, total: s.total })), [allSnapshots]);
@@ -44,23 +45,21 @@ const GoalsPage = () => {
   const trialGoal = [...trials.values()].find((t) => t.kind === 'trial');
   const anyGated = [...trials.values()].some((t) => t.kind === 'gated');
 
-  const openAdd = () => {
-    setEditingGoal(null);
-    setFormOpen(true);
-  };
+  const openAdd = () => setForm({ goal: null });
 
-  const handleSubmit = (input: { name: string; targetAmount: number; targetCurrency: CurrencyCode; targetDate: string }) => {
-    if (editingGoal) {
-      updateGoal(editingGoal.id, input);
+  const handleSubmit = (input: { name: string; targetAmount: number; targetCurrency: CurrencyCode; targetDate: string }): boolean => {
+    if (form?.goal) {
+      if (!updateGoal(form.goal.id, input)) return false;
     } else {
       const created = addGoal(input);
+      if (!created) return false;
       // Best-effort completion event, for goals already reached when created.
       if (currentNetWorth !== null && created.targetCurrency === f.currency.code && currentNetWorth >= created.targetAmount) {
         analytics.goalCompleted();
       }
     }
-    setFormOpen(false);
-    setEditingGoal(null);
+    setForm(null);
+    return true;
   };
 
   const handleArchive = (goal: Goal) => {
@@ -113,7 +112,7 @@ const GoalsPage = () => {
                 trial={trials.get(goal.id) ?? { kind: 'gated' }}
                 snapshots={snapshotSeries}
                 currentNetWorth={currentNetWorth}
-                onEdit={(g) => { setEditingGoal(g); setFormOpen(true); }}
+                onEdit={(g) => setForm({ goal: g })}
                 onArchive={handleArchive}
               />
             ))}
@@ -123,9 +122,9 @@ const GoalsPage = () => {
       )}
 
       <GoalForm
-        open={formOpen}
-        goal={editingGoal}
-        onClose={() => { setFormOpen(false); setEditingGoal(null); }}
+        open={form !== null}
+        goal={form?.goal ?? null}
+        onClose={() => setForm(null)}
         onSubmit={handleSubmit}
       />
     </div>

@@ -52,6 +52,17 @@ export function toIsoDate(d: Date): string {
 }
 
 /**
+ * The calendar day (YYYY-MM-DD) an entry belongs to. Entries sit at local
+ * midnight, but versions before 2026-12-22 stored a spreadsheet's days at UTC
+ * midnight, which is the evening before in the Americas.
+ */
+export function factDay(d: Date): string {
+  return isUtcMidnight(d) ? d.toISOString().slice(0, 10) : toIsoDate(d);
+}
+
+export const isUtcMidnight = (d: Date): boolean => d.getTime() % 86_400_000 === 0;
+
+/**
  * Build per-currency time series from flat fx_rates rows. Sorts ascending
  * by date so callers can binary-search.
  */

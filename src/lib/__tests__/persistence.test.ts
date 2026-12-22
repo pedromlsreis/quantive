@@ -3,7 +3,6 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 const STORAGE_KEY = 'finance-cockpit-welcome-dismissed';
 const CURRENCY_KEY = 'preferred-currency';
 const PORTFOLIO_KEY = 'portfolio-data';
-const MOCK_FLAG_KEY = 'portfolio-data-is-mock';
 
 describe('localStorage persistence', () => {
   beforeEach(() => {
@@ -40,17 +39,6 @@ describe('localStorage persistence', () => {
       const val = localStorage.getItem(CURRENCY_KEY);
       // The app should default to EUR when encountering invalid values
       expect(val).toBe('INVALID'); // stored as-is, validation happens in context
-    });
-  });
-
-  describe('mock data flag', () => {
-    it('tracks ephemeral mock data correctly', () => {
-      localStorage.setItem(MOCK_FLAG_KEY, 'true');
-      expect(localStorage.getItem(MOCK_FLAG_KEY)).toBe('true');
-
-      // When user loads real data, flag should be cleared
-      localStorage.setItem(MOCK_FLAG_KEY, 'false');
-      expect(localStorage.getItem(MOCK_FLAG_KEY)).toBe('false');
     });
   });
 

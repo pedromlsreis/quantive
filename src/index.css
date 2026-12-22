@@ -1589,6 +1589,7 @@ html.privacy-mode .q-roll-ch.is-new { animation: none; }
   border: 1px solid var(--border-strong-raw); border-radius: var(--r-control); background: var(--bg);
 }
 .q-src-row-input:focus-within { border-color: var(--accent-raw); outline: 2px solid var(--accent-raw); outline-offset: 1px; }
+.q-src-row-input:has(input[aria-invalid='true']) { border-color: var(--negative); }
 .q-src-row-input input {
   flex: 1; width: 100%; min-width: 0; padding: 0;
   border: 0; outline: 0; background: transparent;
@@ -1614,6 +1615,7 @@ html.privacy-mode .q-roll-ch.is-new { animation: none; }
 .q-src-row-delta.is-neg { color: var(--negative); }
 .q-src-row-delta-pct { font-size: 11px; opacity: 0.8; }
 .q-src-row-delta-fx { font-size: 11px; color: var(--fg-subtle); }
+.q-src-row-error { grid-column: 1 / -1; margin: 6px 0 0; }
 
 .q-add-source-row {
   grid-column: 1 / -1; display: flex; align-items: center; gap: var(--s-2);

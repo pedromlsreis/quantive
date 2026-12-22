@@ -5,6 +5,7 @@ import { Settings, LogOut, Shield, MessageSquarePlus, ChevronsUpDown, KeyRound }
 import { useAuth } from '@/contexts/AuthContext';
 import { useKeySession } from '@/contexts/KeySessionContext';
 import { useUserRole } from '@/hooks/useUserRole';
+import { useOpenInView } from '@/hooks/useViewKey';
 import { supabase } from '@/integrations/supabase/client';
 import { AddMeasurementModal } from '@/components/dashboard/AddMeasurementModal';
 import { FeedbackDialog } from '@/components/dashboard/FeedbackDialog';
@@ -185,7 +186,7 @@ function Sidebar({ onFeedback }: { onFeedback: () => void }) {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const [addOpen, setAddOpen] = useState(false);
+  const [addOpen, setAddOpen] = useOpenInView<true>('entry form');
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const { openAuth } = useAuthModalActions();
   const { readOnlyReason } = usePortfolio();
@@ -203,7 +204,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const openAdd = useCallback(() => {
     if (readOnlyReason) toast.error(READ_ONLY_MESSAGES[readOnlyReason]);
     else setAddOpen(true);
-  }, [readOnlyReason]);
+  }, [readOnlyReason, setAddOpen]);
   useEffect(() => {
     window.addEventListener(ADD_MEASUREMENT_EVENT, openAdd);
     return () => window.removeEventListener(ADD_MEASUREMENT_EVENT, openAdd);
@@ -240,7 +241,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <MobileTabBar onFeedback={openFeedback} />
       </div>
 
-      <AddMeasurementModal open={addOpen} onOpenChange={setAddOpen} />
+      <AddMeasurementModal open={addOpen === true} onOpenChange={(open) => setAddOpen(open || null)} />
       <FeedbackDialog open={feedbackOpen} onOpenChange={setFeedbackOpen} />
     </div>
   );

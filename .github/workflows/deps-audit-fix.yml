@@ -12,6 +12,11 @@
 # build/size here means the PR is already known-green when it lands in your
 # queue — no PAT secret to manage, nothing to leak.
 #
+# Three jobs, so packages never run where the proposed files are made or where
+# the write token is: `fix` makes the files without installing anything,
+# `verify` installs and tests them with read access, and `propose` commits them
+# if they are still the ones `fix` made.
+#
 # Breaking fixes (`npm audit fix --force`) are deliberately NOT automated: they
 # can downgrade or major-bump deps (e.g. exceljs, vite) and need a human call.
 
@@ -23,33 +28,35 @@ on:
   workflow_dispatch: {}
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: deps-audit-fix
   cancel-in-progress: false
 
 jobs:
-  audit-fix:
-    name: npm audit fix (non-breaking) + verify + PR
+  fix:
+    name: npm audit fix (non-breaking)
     runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.changed.outputs.result }}
+      digest: ${{ steps.digest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
-          cache: 'npm'
-
-      - run: npm ci
+          package-manager-cache: false
 
       - name: Apply non-breaking audit fixes
         # `npm audit fix` exits non-zero whenever advisories remain afterwards —
         # including when the only ones left need --force (which we don't run). The
         # next step decides whether anything actually changed via the git diff, so
         # the exit code carries no signal; swallow it to avoid a spurious failure.
-        run: npm audit fix || true
+        run: npm audit fix --package-lock-only --ignore-scripts || true
 
       - name: Stop early if nothing changed
         id: changed
@@ -61,44 +68,127 @@ jobs:
             echo "result=dirty" >> "$GITHUB_OUTPUT"
           fi
 
+      # The breaking advisories left out above, for the reviewer to see.
+      - name: List remaining advisories
+        if: steps.changed.outputs.result == 'dirty'
+        run: npm audit --package-lock-only 2>&1 | tail -n 40 > remaining-advisories.txt || true
+
+      - name: Note the files' checksum
+        id: digest
+        if: steps.changed.outputs.result == 'dirty'
+        run: echo "sha256=$(cat package.json package-lock.json remaining-advisories.txt | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.changed.outputs.result == 'dirty'
+        with:
+          name: audit-fix
+          path: |
+            package.json
+            package-lock.json
+            remaining-advisories.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    name: Install and verify
+    needs: fix
+    if: needs.fix.outputs.changed == 'dirty'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # No npm cache: deploy.yml restores the one saved on main, so packages
+      # nobody has reviewed yet must not fill it.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: audit-fix
+          path: ${{ runner.temp }}/audit-fix
+
+      - name: Install the fixed versions
+        run: |
+          cp "$RUNNER_TEMP/audit-fix/package.json" "$RUNNER_TEMP/audit-fix/package-lock.json" .
+          npm ci
+
       # Same gates ci.yml enforces, so the PR is already verified on arrival.
       - name: Lint
-        if: steps.changed.outputs.result == 'dirty'
         run: npm run lint
 
       - name: Typecheck
-        if: steps.changed.outputs.result == 'dirty'
         run: npm run typecheck
 
       - name: Unit tests
-        if: steps.changed.outputs.result == 'dirty'
         run: npm run test
 
       - name: Build
-        if: steps.changed.outputs.result == 'dirty'
         run: npm run build
 
       - name: Size check
-        if: steps.changed.outputs.result == 'dirty'
         run: npm run size:check
 
+  propose:
+    name: Open or update the PR
+    needs: [fix, verify]
+    if: needs.fix.outputs.changed == 'dirty'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # No npm here: installing or running a package would hand it the write token.
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: audit-fix
+          path: ${{ runner.temp }}/audit-fix
+
       - name: Open or update PR
-        if: steps.changed.outputs.result == 'dirty'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FIX: ${{ runner.temp }}/audit-fix
+          DIGEST: ${{ needs.fix.outputs.digest }}
         run: |
           set -euo pipefail
+
+          # `verify` ran package code after the upload, so check nothing replaced it.
+          if [ "$(cd "$FIX" && cat package.json package-lock.json remaining-advisories.txt | sha256sum | cut -d' ' -f1)" != "$DIGEST" ]; then
+            echo "::error::The files to propose changed after they were made, so nothing was pushed."
+            exit 1
+          fi
+
           BRANCH="chore/npm-audit-fix"
+          BOT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Replace the branch only while its last commit is this job's own, so
+          # what a reviewer pushed to the PR stays. An amended commit keeps its
+          # author, so the committer counts too.
+          TIP=""
+          if git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null; then
+            git fetch --depth=1 origin "$BRANCH"
+            TIP="$(git rev-parse FETCH_HEAD)"
+            if [ "$(git log -1 --format='%ae %ce' FETCH_HEAD)" != "$BOT_EMAIL $BOT_EMAIL" ]; then
+              echo "::warning::$BRANCH has someone else's commit on top, so it was left as it is. Merge or delete it to get new fixes."
+              exit 0
+            fi
+          fi
 
           git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "$BOT_EMAIL"
           git checkout -B "$BRANCH"
+          cp "$FIX/package.json" "$FIX/package-lock.json" .
           git add package.json package-lock.json
           git commit -m "chore(deps): npm audit fix (non-breaking)"
-          git push --force-with-lease origin "$BRANCH"
+          # The lease names the commit checked above (none: the branch is new).
+          # Checkout fetches main alone, so a bare --force-with-lease is rejected.
+          git push --force-with-lease="$BRANCH:$TIP" origin "$BRANCH"
 
-          # Remaining advisories (the breaking ones we did NOT touch) go in the
-          # body so the reviewer sees what's still outstanding.
           {
             echo "Automated non-breaking \`npm audit fix\`. Verified in-workflow:"
             echo "lint, typecheck, unit tests, build, and size:check all passed."
@@ -108,7 +198,7 @@ jobs:
             echo '<details><summary>Remaining <code>npm audit</code> report</summary>'
             echo
             echo '```'
-            npm audit 2>&1 | tail -n 40 || true
+            cat "$FIX/remaining-advisories.txt"
             echo '```'
             echo '</details>'
           } > pr-body.md

@@ -115,6 +115,7 @@ import {
   type LoadedPortfolio,
 } from '@/lib/portfolios';
 import { removeMember } from '@/lib/portfolioSharing';
+import { buildPortfolioWorkbook } from '@/lib/exporter';
 import { PortfolioProvider, usePortfolio } from '@/contexts/PortfolioContext';
 
 const wrapper = ({ children }: { children: React.ReactNode }) => <PortfolioProvider>{children}</PortfolioProvider>;
@@ -288,6 +289,19 @@ describe('All portfolios', () => {
     expect(result.current.activePortfolioId).toBe('personal');
     expect(result.current.readOnlyReason).toBeNull();
     expect(totals(result.current.allSnapshots)).toEqual([100]);
+  });
+
+  // Value: protects=an entry half typed in this tab isn't closed and lost because another tab opened a different portfolio;
+  // fails_when=a reload of the open view (each auth event brings one) goes to the portfolio last opened in any tab;
+  // why_new=the tests above remember the view this tab has open; seam=none; no_claim=when auth events come (auth mocked; unit only)
+  it.each([['personal', 'p1'], ['p1', 'personal'], ['all', 'p1']])('keeps %s open when another tab opened %s', async (here, there) => {
+    const { result, rerender } = await openPersonal();
+    if (here !== 'personal') await act(async () => { await result.current.switchPortfolio(here); });
+    localStorage.setItem(`active-portfolio:${USER}`, there);
+    await rerunCloudLoad(rerender);
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(result.current.activePortfolioId).toBe(here);
   });
 
   it('is not offered without an extra portfolio', async () => {
@@ -936,6 +950,43 @@ describe('personal writes', () => {
     expect(result.current.data).toBe(demo);
   });
 
+  // Value: protects=an entry made in an empty shared portfolio, or in one shown in All portfolios, counts as the user's own rather than as a change to the demo, which is stored nowhere;
+  // fails_when=a cloud load that opens such a view over the demo leaves the demo marked as open;
+  // why_new=the test above reopens Personal, where the demo belongs; seam=none; no_claim=how the view was remembered (localStorage set by hand; unit only)
+  it.each(['p1', 'all'])('ends the demo when the cloud load opens an empty %s', async (view) => {
+    db.personal = null;
+    const list = deferred();
+    vi.mocked(listPortfolios).mockImplementation(async () => {
+      await list.promise;
+      return { loaded: [{ ...joint(), content: {} }], failed: 0 };
+    });
+    localStorage.setItem(`active-portfolio:${USER}`, view);
+    const { result } = renderHook(() => usePortfolio(), { wrapper });
+    act(() => { result.current.loadMockData(); });
+    expect(result.current.isMockData).toBe(true);
+    await act(async () => { list.resolve(); });
+    await waitFor(() => expect(result.current.activePortfolioId).toBe(view));
+    expect(result.current.data).toBeNull();
+    expect(result.current.isMockData).toBe(false);
+  });
+
+  // Value: protects=an account never takes in demo figures: a change to the demo is saved nowhere, and the first entry of its own is saved alone;
+  // fails_when=editing the demo uploads it as the user's portfolio, or the first entry carries the demo's rows or goals;
+  // why_new=the demo tests in PortfolioContext.demo.test.tsx run as a guest; seam=none; no_claim=libsodium or the row itself (upsert mocked; unit only)
+  it('saves the first entry but no change to the demo', async () => {
+    db.personal = null;
+    const { result } = await openPersonal();
+    act(() => { result.current.loadMockData(); });
+    const { date, idSource } = result.current.data!.facts[0];
+    await act(async () => { result.current.updateMeasurement(date, idSource, { sourceVl: 424_242 }); });
+    expect(result.current.data!.facts[0].sourceVl).toBe(424_242);
+    expect(upsertEncryptedSnapshot).not.toHaveBeenCalled();
+    await act(async () => { result.current.addMeasurement([{ name: 'Savings', value: 150, currency: 'EUR' }]); });
+    await waitFor(() => expect(storedValues()).toEqual([150]));
+    expect(db.personal!.goals).toEqual([]);
+    expect(result.current.isMockData).toBe(false);
+  });
+
   // Value: protects=a personal snapshot that can't be decrypted counts as a failed load, so entries can't overwrite it;
   // fails_when=an undecryptable snapshot reads as an empty Personal and the next entry is saved over it;
   // why_new=the refusal tests above fail the read itself, not the decryption; seam=none; no_claim=libsodium itself (decode mocked; unit only)
@@ -1474,7 +1525,7 @@ describe('a lock or an account change while a key is made or used', () => {
     const slowRevision = deferred();
     vi.mocked(openRevision).mockImplementationOnce(async () => {
       await slowRevision.promise;
-      return { facts: [{ date: '2026-01-31', idSource: 'House', sourceVl: 666, currency: 'EUR' }], refSources: [], goals: [] };
+      return { name: 'Joint', content: { facts: [{ date: '2026-01-31', idSource: 'House', sourceVl: 666, currency: 'EUR' }], refSources: [], goals: [] } };
     });
     let restoring!: Promise<boolean>;
     act(() => { restoring = result.current.restorePortfolioVersion('p1', 1); });
@@ -1638,5 +1689,311 @@ describe('a lock or an account change while a key is made or used', () => {
     const [, { meta, portfolioKey }] = vi.mocked(savePortfolio).mock.calls.at(-1)!;
     expect(meta.keyEpoch).toBe(2);
     expect(portfolioKey).toBe(newKey);
+  });
+});
+
+const HOUSE_GOAL = { id: 'g1', name: 'House deposit', targetAmount: 50_000, targetCurrency: 'EUR', targetDate: '2030-01-01', createdAt: '2026-01-01T00:00:00.000Z' };
+
+describe('Personal with a goal but no entries', () => {
+  const goalNames = () => (db.personal?.goals as { name: string }[]).map((g) => g.name);
+
+  beforeEach(() => {
+    db.personal = { facts: [], refSources: [], goals: [HOUSE_GOAL] };
+  });
+
+  // Value: protects=a goal saved before the first entry shows after a reload and survives the first entry's save;
+  // fails_when=a snapshot with no entries loads as an empty Personal, so the goal disappears and the next save replaces it;
+  // why_new=every other load test stores at least one entry or no row at all; seam=none; no_claim=encryption of the blob (decode and upsert mocked; unit only)
+  it('shows the goal after a reload and keeps it when the first entry is saved', async () => {
+    const { result } = await openPersonal();
+    expect(result.current.goals.map((g) => g.name)).toEqual(['House deposit']);
+    await act(async () => { result.current.addMeasurement([{ name: 'Savings', value: 100, currency: 'EUR' }]); });
+    await waitFor(() => expect(upsertEncryptedSnapshot).toHaveBeenCalledTimes(1));
+    expect(storedValues()).toEqual([100]);
+    expect(goalNames()).toEqual(['House deposit']);
+  });
+
+  // Value: protects=importing a spreadsheet as the first entries keeps goals already set, since a spreadsheet carries none;
+  // fails_when=loadFile saves the parsed file as it is, with its empty goals list;
+  // why_new=the import test in PortfolioContext.portfolios covers a refused import only; seam=none; no_claim=encryption of the blob (decode and upsert mocked; unit only)
+  it('keeps the goal when the first entries come from a spreadsheet', async () => {
+    const { result } = await openPersonal();
+    const buffer = await buildPortfolioWorkbook({
+      facts: [{ date: new Date(2026, 1, 1), idSource: 'Imported', sourceVl: 70, currency: 'EUR' }],
+      refSources: [{ idSource: 'Imported', volatType: 'Non-volatile', transferableInDays: true }],
+      goals: [],
+    });
+    const file = { name: 'balances.xlsx', arrayBuffer: async () => buffer } as unknown as File;
+    await act(async () => { await result.current.loadFile(file); });
+    await waitFor(() => expect(upsertEncryptedSnapshot).toHaveBeenCalledTimes(1));
+    expect(storedValues()).toEqual([70]);
+    expect(goalNames()).toEqual(['House deposit']);
+  });
+});
+
+describe('Personal with a source but no entries, in All portfolios', () => {
+  // Value: protects=a share save leaves Personal's part of the view as it was read, its sources included;
+  // fails_when=the share save counts a Personal without entries as empty while the read before it doesn't;
+  // why_new=the share tests' Personal always has entries; seam=none; no_claim=how the view lists such a source (unit only)
+  it('keeps counting the source after a share changes', async () => {
+    db.personal = { facts: [], refSources: [{ idSource: 'Cash', volatType: 'Non-volatile', transferableInDays: true }], goals: [] };
+    const { result } = await openAll();
+    const personalSources = () => result.current.portfolioParts.find((p) => p.id === 'personal')?.data?.refSources.map((s) => s.idSource);
+    expect(personalSources()).toEqual(['Cash']);
+    await act(async () => { await result.current.setPortfolioShare('p1', 50); });
+    await waitFor(() => expect(upsertEncryptedSnapshot).toHaveBeenCalledTimes(1));
+    expect(personalSources()).toEqual(['Cash']);
+  });
+});
+
+describe('A spreadsheet import that outlives its portfolio', () => {
+  // Value: protects=an import lands only in the portfolio it was started in;
+  // fails_when=loadFile writes to whichever portfolio is open once the file is read, replacing that one's entries;
+  // why_new=the import tests above stay in one portfolio; seam=none; no_claim=how long parsing takes (the file read is held open; unit only)
+  it('imports nothing when another portfolio was opened meanwhile', async () => {
+    const { result } = await openPersonal();
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    const buffer = await buildPortfolioWorkbook({
+      facts: [{ date: new Date(2026, 1, 1), idSource: 'Imported', sourceVl: 70, currency: 'EUR' }], refSources: [], goals: [],
+    });
+    const slowFile = deferred();
+    const file = { name: 'balances.xlsx', arrayBuffer: async () => { await slowFile.promise; return buffer; } } as unknown as File;
+    let importing!: Promise<void>;
+    act(() => { importing = result.current.loadFile(file); });
+    await act(async () => { await result.current.switchPortfolio('personal'); });
+    await act(async () => { slowFile.resolve(); await importing; });
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([100]);
+    expect(upsertEncryptedSnapshot).not.toHaveBeenCalled();
+    expect(savePortfolio).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/nothing was imported/i));
+  });
+
+  // Value: protects=a guest's import never reaches the account signed in to meanwhile, on screen or as plaintext in localStorage;
+  // fails_when=the import runs with the guest's write path after the sign-in: the portfolio id is 'personal' on both sides. After a sign-out too, so is the missing user, and it would land in the next guest's portfolio;
+  // why_new=the test above stays in one account; seam=none; no_claim=how long parsing takes (the file read is held open; unit only)
+  it.each([['signed in', false], ['signed in and out again', true]])('imports nothing when a guest %s meanwhile', async (_what, signedOut) => {
+    const account = authState.user;
+    authState.user = null;
+    const { result, rerender } = await openPersonal();
+    const buffer = await buildPortfolioWorkbook({
+      facts: [{ date: new Date(2026, 1, 1), idSource: 'Imported', sourceVl: 70, currency: 'EUR' }], refSources: [], goals: [],
+    });
+    const slowFile = deferred();
+    const file = { name: 'balances.xlsx', arrayBuffer: async () => { await slowFile.promise; return buffer; } } as unknown as File;
+    let importing!: Promise<void>;
+    act(() => { importing = result.current.loadFile(file); });
+    authState.user = account;
+    rerender();
+    await waitFor(() => expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([100]));
+    if (signedOut) {
+      authState.user = null;
+      rerender();
+      await waitFor(() => expect(result.current.data).toBeNull());
+    }
+    await act(async () => { slowFile.resolve(); await importing; });
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual(signedOut ? undefined : [100]);
+    expect(localStorage.getItem('portfolio-data')).toBeNull();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/nothing was imported/i));
+  });
+});
+
+describe('The goals an import keeps', () => {
+  /** A spreadsheet with one entry, whose read finishes when `release` is called. */
+  async function heldSpreadsheet() {
+    const buffer = await buildPortfolioWorkbook({
+      facts: [{ date: new Date(2026, 1, 1), idSource: 'Imported', sourceVl: 70, currency: 'EUR' }], refSources: [], goals: [],
+    });
+    const gate = deferred();
+    const file = { name: 'balances.xlsx', arrayBuffer: async () => { await gate.promise; return buffer; } } as unknown as File;
+    return { file, release: gate.resolve };
+  }
+
+  // Value: protects=an import that finishes while its portfolio is reopening replaces nothing the user can't see yet;
+  // fails_when=it lands before the portfolio shows, over entries that may have changed since the file was picked;
+  // why_new=the refusal tests below add entries, not files; seam=none; no_claim=how long parsing takes (the file read is held open; unit only)
+  it('are left alone, like its entries, while the portfolio is still reopening', async () => {
+    const withGoal = joint();
+    withGoal.content = { ...withGoal.content, goals: [HOUSE_GOAL] };
+    vi.mocked(listPortfolios).mockImplementation(async () => ({ loaded: [withGoal], failed: 0 }));
+    vi.mocked(fetchPortfolio).mockImplementation(async () => withGoal);
+    const { result } = await openPersonal();
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    const { file, release } = await heldSpreadsheet();
+    let importing!: Promise<void>;
+    act(() => { importing = result.current.loadFile(file); });
+    await act(async () => { await result.current.switchPortfolio('personal'); });
+    const reopened = deferred();
+    vi.mocked(fetchPortfolio).mockImplementation(async () => { await reopened.promise; return withGoal; });
+    let switching!: Promise<void>;
+    act(() => { switching = result.current.switchPortfolio('p1'); });
+    await act(async () => { release(); await importing; });
+    await act(async () => { reopened.resolve(); await switching; });
+    expect(savePortfolio).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([1000]);
+    expect(result.current.goals.map((g) => g.name)).toEqual(['House deposit']);
+  });
+
+  // Value: protects=the demo's goals never join a guest's own imported entries;
+  // fails_when=an import that finishes after the demo opened keeps the goals on screen;
+  // why_new=no test has the demo open during an import; seam=none; no_claim=what the demo does to entries already stored (unit only)
+  it("are not the demo's when it opened meanwhile", async () => {
+    authState.user = null;
+    const { result } = await openPersonal();
+    const { file, release } = await heldSpreadsheet();
+    let importing!: Promise<void>;
+    act(() => { importing = result.current.loadFile(file); });
+    act(() => { result.current.loadMockData(); });
+    expect(result.current.goals.length).toBeGreaterThan(0);
+    await act(async () => { release(); await importing; });
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([70]);
+    expect(JSON.parse(localStorage.getItem('portfolio-data')!).goals).toEqual([]);
+  });
+});
+
+describe('A shared portfolio that has not opened', () => {
+  const addCar = (p: Portfolio) => p.addMeasurement([{ name: 'Car', value: 50, currency: 'EUR' }], { date: new Date(2026, 0, 31) });
+
+  // Value: protects=an entry made before the portfolio shows can't replace that day's stored entries;
+  // fails_when=edits are taken while the switch is still reading, so a day loses the sources the form couldn't list;
+  // why_new=the refusal tests above are about Personal; seam=none; no_claim=real request timing (portfolios mocked; unit only)
+  it('takes no edit until it is on screen', async () => {
+    const { result } = await openPersonal();
+    const read = deferred();
+    vi.mocked(fetchPortfolio).mockImplementation(async () => { await read.promise; return joint(); });
+    let switching!: Promise<void>;
+    act(() => { switching = result.current.switchPortfolio('p1'); });
+    let kept: unknown;
+    act(() => { kept = addCar(result.current); });
+    expect(kept).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith(expect.stringMatching(/hasn't finished loading/), { id: 'portfolio-loading' });
+    await act(async () => { read.resolve(); await switching; });
+    expect(savePortfolio).not.toHaveBeenCalled();
+    expect(result.current.data?.facts.map((f) => f.idSource)).toEqual(['House']);
+    await act(async () => { kept = result.current.updateMeasurement(result.current.data!.facts[0].date, 'House', { sourceVl: 1100 }); });
+    expect(kept).toBe(true);
+    await waitFor(() => expect(savePortfolio).toHaveBeenCalledTimes(1));
+  });
+
+  // Value: protects=a portfolio that failed to open takes no edit over entries it couldn't show, and picking it again opens it;
+  // fails_when=the failed switch leaves the empty screen editable, or picking the same portfolio does nothing because it counts as open;
+  // why_new=the test above has the read succeed; seam=none; no_claim=none
+  it('takes none after a failed switch either, until it is picked again', async () => {
+    const { result } = await openPersonal();
+    vi.mocked(fetchPortfolio).mockRejectedValueOnce(new Error('network error'));
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    let kept: unknown;
+    await act(async () => { kept = addCar(result.current); });
+    expect(kept).toBe(false);
+    expect(savePortfolio).not.toHaveBeenCalled();
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    expect(result.current.data?.facts.map((f) => f.idSource)).toEqual(['House']);
+    await act(async () => { kept = addCar(result.current); });
+    expect(kept).toBe(true);
+  });
+});
+
+describe('A version restored into a shared portfolio that failed to open', () => {
+  // Value: protects=the restored version can be edited like any open portfolio;
+  // fails_when=the restore shows it without counting it as open, so every edit is refused as still loading;
+  // why_new=the restore tests above start from an open portfolio; seam=none; no_claim=the version list in Settings (portfolios mocked; unit only)
+  it('takes edits', async () => {
+    const { result } = await openPersonal();
+    vi.mocked(fetchPortfolio).mockRejectedValueOnce(new Error('network error'));
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    vi.mocked(openRevision).mockResolvedValue({ name: 'Joint', content: joint().content });
+    await act(async () => { await result.current.restorePortfolioVersion('p1', 1); });
+    expect(result.current.data?.facts.map((f) => f.idSource)).toEqual(['House']);
+    let kept: unknown;
+    await act(async () => { kept = result.current.addMeasurement([{ name: 'House', value: 1100, currency: 'EUR' }]); });
+    expect(kept).toBe(true);
+  });
+});
+
+describe('Undoing a delete', () => {
+  // Value: protects=an entry deleted from a shared portfolio can't be put into Personal by Undo;
+  // fails_when=Undo, pressed after a switch, restores into the portfolio open then;
+  // why_new=the undo tests in PortfolioContext.measurements.test.tsx have one portfolio; seam=none; no_claim=the toast itself (sonner mocked)
+  it('is refused once another portfolio is open', async () => {
+    const { result } = await openPersonal();
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    const { date, idSource } = result.current.data!.facts[0];
+    await act(async () => { result.current.deleteMeasurement(date, idSource); });
+    const undo = toast.success.mock.calls.at(-1)![1] as { action: { onClick: () => void } };
+    await act(async () => { await result.current.switchPortfolio('personal'); });
+    await act(async () => { undo.action.onClick(); });
+    expect(result.current.data?.facts.map((f) => f.idSource)).toEqual(['Savings']);
+    expect(upsertEncryptedSnapshot).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/another portfolio/));
+  });
+});
+
+describe('Edits that report whether they were kept', () => {
+  const goalInput = { name: 'House deposit', targetAmount: 50_000, targetCurrency: 'EUR' as const, targetDate: '2030-01-01' };
+
+  // Value: protects=a form can tell a refused edit from a saved one, so it keeps what was typed;
+  // fails_when=addMeasurement, addGoal or updateGoal reports a refused edit the same way as a saved one, or a refused goal counts as created in analytics;
+  // why_new=the refusal tests above check the toast and the store, not what the caller is told; seam=none; no_claim=how the forms react (their own component tests)
+  it('reports entries and goals refused while Personal is still loading', async () => {
+    const slowRead = deferred();
+    db.hold = slowRead.promise;
+    const { result } = renderHook(() => usePortfolio(), { wrapper });
+    await waitFor(() => expect(db.reads).toBe(1));
+    let entry: unknown;
+    let goal: unknown;
+    let patched: unknown;
+    act(() => {
+      entry = result.current.addMeasurement([{ name: 'Cash', value: 5, currency: 'EUR' }]);
+      goal = result.current.addGoal(goalInput);
+      patched = result.current.updateGoal('g1', { name: 'Renamed' });
+    });
+    expect([entry, goal, patched]).toEqual([false, null, false]);
+    expect(analytics.goalCreated ?? vi.fn()).not.toHaveBeenCalled();
+    await act(async () => { slowRead.resolve(); });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+  });
+
+  it('reports entries and goals refused in a read-only view', async () => {
+    const { result } = await openAll();
+    let entry: unknown;
+    let goal: unknown;
+    act(() => {
+      entry = result.current.addMeasurement([{ name: 'Savings', value: 150, currency: 'EUR' }]);
+      goal = result.current.addGoal(goalInput);
+    });
+    expect([entry, goal]).toEqual([false, null]);
+  });
+
+  // Value: protects=the entry history can tell a refused change from a saved one, and an unchanged one still counts as kept;
+  // fails_when=updateMeasurement answers nothing, or answers op.changed;
+  // why_new=PortfolioContext.measurements covers what is stored, not what the caller is told; seam=none; no_claim=how the dialog reacts (its own component test)
+  it('reports whether a change to an entry was kept', async () => {
+    const { result } = await openAll();
+    const change = () => {
+      const { date, idSource, sourceVl } = result.current.data!.facts[0];
+      return result.current.updateMeasurement(date, idSource, { sourceVl });
+    };
+    let inAll: unknown;
+    let inPersonal: unknown;
+    act(() => { inAll = change(); });
+    await act(async () => { await result.current.switchPortfolio('personal'); });
+    act(() => { inPersonal = change(); });
+    expect([inAll, inPersonal]).toEqual([false, true]);
+  });
+
+  // Value: protects=saving an entry identical to the stored one counts as kept, so the composer closes as it always has;
+  // fails_when=addMeasurement reports op.changed instead of whether the edit was refused;
+  // why_new=save-moment.spec covers it end to end only; seam=none; no_claim=none beyond protects (upsert mocked; unit only)
+  it('reports a saved entry and an identical one as kept', async () => {
+    const { result } = await openPersonal();
+    const save = () => result.current.addMeasurement([{ name: 'Savings', value: 150, currency: 'EUR' }]);
+    let first: unknown;
+    let again: unknown;
+    act(() => { first = save(); });
+    act(() => { again = save(); });
+    expect([first, again]).toEqual([true, true]);
+    await waitFor(() => expect(upsertEncryptedSnapshot).toHaveBeenCalledTimes(1));
   });
 });

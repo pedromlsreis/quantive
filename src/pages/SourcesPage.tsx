@@ -4,6 +4,7 @@ import { MoreHorizontal, Search, Pencil, History, Droplet, Pause, Play, Tag, Typ
 import { usePortfolio } from '@/contexts/PortfolioContext';
 import { useFormat } from '@/hooks/useFormat';
 import { useSourceColors } from '@/hooks/useSourceColors';
+import { useOpenInView } from '@/hooks/useViewKey';
 import { formatDate } from '@/lib/formatters';
 import { sentenceCase } from '@/lib/utils';
 import { PageSkeleton } from '@/components/dashboard/DashboardSkeleton';
@@ -29,13 +30,13 @@ const SourcesPage = () => {
   const [filter, setFilter] = useState(() => searchParams.get('q') ?? '');
   const [hideStopped, setHideStopped] = useState(true);
 
-  const [editingVolat, setEditingVolat] = useState<string | null>(null);
+  const [editingVolat, setEditingVolat] = useOpenInView<string>('volatility field');
   const [volatDraft, setVolatDraft] = useState('');
   const editInputRef = useRef<HTMLInputElement>(null);
-  const [historySource, setHistorySource] = useState<string | null>(null);
-  const [editingCategory, setEditingCategory] = useState<string | null>(null);
+  const [historySource, setHistorySource] = useOpenInView<string>('list of entries');
+  const [editingCategory, setEditingCategory] = useOpenInView<string>('category field');
   const categorySelectRef = useRef<HTMLSelectElement>(null);
-  const [editingName, setEditingName] = useState<string | null>(null);
+  const [editingName, setEditingName] = useOpenInView<string>('name field');
   const [nameDraft, setNameDraft] = useState('');
   const nameInputRef = useRef<HTMLInputElement>(null);
   // Set when a menu item opens an inline editor: onCloseAutoFocus then skips
@@ -182,7 +183,8 @@ const SourcesPage = () => {
   }, [data, lastEntryBySource, last12, latestSnapshot, filter, hideStopped]);
 
   if (isLoading) return <PageSkeleton />;
-  if (!data) return <RouteEmpty title="Sources" sentence="The accounts you track, with their latest value and currency." />;
+  // A source can outlive its entries, and an import can bring entries without source details.
+  if (!data?.facts.length && !data?.refSources.length) return <RouteEmpty title="Sources" sentence="The accounts you track, with their latest value and currency." />;
 
   const total = data.refSources.length;
   const meta = hideStopped && stoppedCount > 0

@@ -5,8 +5,8 @@
  */
 
 import ExcelJS from 'exceljs';
-import { format } from 'date-fns';
-import type { PortfolioData } from './types';
+import { factDay } from './fxConvert';
+import type { FactRow, PortfolioData } from './types';
 
 /**
  * Build a workbook for the given portfolio data and return its raw bytes.
@@ -23,8 +23,16 @@ export async function buildPortfolioWorkbook(data: PortfolioData): Promise<Array
     { header: 'SOURCE_VL', key: 'sourceVl', width: 14 },
     { header: 'CURRENCY', key: 'currency', width: 10 },
   ];
+  // A source an older version stored at two times of one day gets only the later
+  // value, the one that counts (allPortfolios.ts): both would add up on import.
+  const slot = (f: FactRow) => `${factDay(f.date)}::${f.idSource.trim()}`;
+  const latest = new Map<string, number>();
+  for (const f of data.facts) latest.set(slot(f), Math.max(latest.get(slot(f)) ?? -Infinity, f.date.getTime()));
   for (const f of data.facts) {
-    factsSheet.addRow({ date: f.date, idSource: f.idSource, sourceVl: f.sourceVl, currency: f.currency });
+    if (f.date.getTime() !== latest.get(slot(f))) continue;
+    // A cell holds no time zone and ExcelJS writes UTC, so the day goes in as
+    // UTC midnight (what `new Date` makes of YYYY-MM-DD).
+    factsSheet.addRow({ date: new Date(factDay(f.date)), idSource: f.idSource, sourceVl: f.sourceVl, currency: f.currency });
   }
   // Format the DATE column as YYYY-MM-DD for clean Excel display
   factsSheet.getColumn('date').numFmt = 'yyyy-mm-dd';
@@ -96,7 +104,7 @@ export function buildPortfolioCsv(data: PortfolioData): string {
   const lines: string[] = [CSV_HEADERS.join(',')];
   for (const f of data.facts) {
     lines.push([
-      format(f.date, 'yyyy-MM-dd'),
+      factDay(f.date),
       csvEscape(f.idSource),
       String(f.sourceVl),
       f.currency,

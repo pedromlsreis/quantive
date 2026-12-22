@@ -62,7 +62,8 @@ interface SetupOverrides {
 }
 
 function setup(open = true, overrides: SetupOverrides = {}) {
-  const addMeasurement = overrides.addMeasurement ?? vi.fn();
+  // True: the edit was kept.
+  const addMeasurement = overrides.addMeasurement ?? vi.fn(() => true);
   vi.mocked(useAuth).mockReturnValue({
     user: overrides.authed ? { id: 'test-user' } : null,
   } as unknown as ReturnType<typeof useAuth>);
@@ -260,12 +261,48 @@ describe('AddMeasurementModal — number parsing', () => {
     });
   });
 
-  it('treats a non-numeric value as "not entered" and says so on save', () => {
-    const { addMeasurement } = setup(true, singleSourceSeed());
-    fireEvent.change(screen.getByLabelText(/Value for Santander Savings/i), { target: { value: 'abc' } });
-    // Save stays reachable while rows exist; the error is inline instead.
+  // Value: protects=a mistyped value stops the save and is named, instead of dropping its source from the entry;
+  // fails_when=a row that doesn't parse is skipped like a blank one while the other rows save;
+  // why_new=the version this replaces had a single row, so nothing else could save; seam=none; no_claim=which texts parse (utils.test.ts)
+  it("refuses a value it can't read, and names the source", async () => {
+    const { addMeasurement } = setup(true, {
+      data: {
+        facts: [
+          { date: new Date(2024, 0, 1), idSource: 'Savings', sourceVl: 5000, currency: 'EUR' },
+          { date: new Date(2024, 0, 1), idSource: 'Cash', sourceVl: 300, currency: 'EUR' },
+        ],
+        refSources: [],
+      },
+    });
+    const savings = screen.getByLabelText('Value for Savings');
+    fireEvent.change(savings, { target: { value: '52oo' } });
     fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
-    expect(screen.getByRole('alert')).toHaveTextContent(/Enter a value for at least one source/);
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Savings: "52oo"/);
+    expect(addMeasurement).not.toHaveBeenCalled();
+    expect(savings).toBeInvalid();
+    expect(savings).toHaveAccessibleDescription(/^Savings: "52oo"/);
+    // Said in the row itself: focusing the row scrolls the top of the dialog out of view.
+    expect(savings.closest('.q-src-row')).toContainElement(screen.getByRole('alert'));
+    expect(screen.getByLabelText('Value for Cash')).toBeValid();
+    expect(screen.getByTestId('composer-count')).toHaveTextContent('1 changed, 1 unchanged');
+    await waitFor(() => expect(savings).toHaveFocus());
+
+    fireEvent.change(savings, { target: { value: '5200' } });
+    expect(savings).toBeValid();
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement.mock.calls[0][0]).toMatchObject([{ name: 'Savings', value: 5200 }, { name: 'Cash', value: 300 }]);
+  });
+});
+
+describe('AddMeasurementModal — a cleared form', () => {
+  // Value: protects=clearing every value isn't announced as a saved entry, since nothing would be stored;
+  // fails_when=the check for at least one value goes, as addMeasurement([]) reports nothing to do as kept;
+  // why_new=every other save has a value; seam=none; no_claim=none
+  it('refuses to save when every row is blank', () => {
+    const { addMeasurement } = setup(true, singleSourceSeed('Savings'));
+    fireEvent.change(screen.getByLabelText('Value for Savings'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/at least one source/);
     expect(addMeasurement).not.toHaveBeenCalled();
   });
 });
@@ -421,6 +458,25 @@ describe('AddMeasurementModal — after saving', () => {
     expect(heard).not.toHaveBeenCalled();
     window.removeEventListener(SNAPSHOT_SAVED_EVENT, heard);
   });
+
+  // Value: protects=an entry the portfolio refused (still loading, failed to load, read-only) stays typed in the open composer;
+  // fails_when=the composer ignores addMeasurement's answer, so it closes, clears the draft and announces a save that never happened;
+  // why_new=every other save test has the entry accepted; seam=none; no_claim=when the context refuses (PortfolioContext mocked; component only)
+  it('stays open with the typed value when the entry is refused', () => {
+    const heard = vi.fn();
+    window.addEventListener(SNAPSHOT_SAVED_EVENT, heard);
+    const { onOpenChange } = setup(true, { ...singleSourceSeed('Savings'), addMeasurement: vi.fn(() => false) });
+    const value = screen.getByLabelText(/Value for Savings/i);
+    fireEvent.change(value, { target: { value: '5500' } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(heard).not.toHaveBeenCalled();
+    expect(value).toHaveValue('5500');
+    expect(screen.getByRole('alert')).toHaveTextContent(/wasn't saved/);
+    expect(localStorage.getItem('add-measurement-draft')).toContain('5500');
+    expect(screen.getByRole('button', { name: /save entry/i })).toBeEnabled();
+    window.removeEventListener(SNAPSHOT_SAVED_EVENT, heard);
+  });
 });
 
 describe('AddMeasurementModal — dismissing', () => {
@@ -539,6 +595,17 @@ describe('AddMeasurementModal — empty delta', () => {
     expect(delta).toHaveTextContent('+€500');
   });
 
+  // Value: protects=a carried amount is saved exactly as stored until it is edited; fails_when=the row's text, which has two decimals, is saved instead;
+  // why_new=every other seed is a whole amount; seam=none; no_claim=none
+  it('saves a carried amount with more decimals as it was', () => {
+    const seed = singleSourceSeed('Savings');
+    seed.data.facts[0].sourceVl = 1234.567;
+    const { addMeasurement } = setup(true, seed);
+    expect(screen.getByLabelText('Value for Savings')).toHaveValue('1234.57');
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement).toHaveBeenCalledWith([expect.objectContaining({ name: 'Savings', value: 1234.567 })]);
+  });
+
   it('a carried row shows no change figure until it is edited', () => {
     setup(true, singleSourceSeed('Savings'));
     expect(document.querySelector('.q-src-row-delta')).toHaveTextContent('');
@@ -646,5 +713,121 @@ describe('AddMeasurementModal — unique source name', () => {
     openNewSourceForm();
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Revolut' } });
     expect(screen.getByRole('button', { name: /^add source$/i })).toBeEnabled();
+  });
+});
+
+describe('AddMeasurementModal — sources that load after it opened', () => {
+  // Value: protects=saving again after a refusal keeps every source in the entry, which replaces the whole day;
+  // fails_when=rows are seeded only on open, so sources that load later stay blank and the save leaves them out;
+  // why_new=every other test has the sources loaded before the composer opens; seam=none; no_claim=when the context refuses or loads (PortfolioContext mocked; component only)
+  it('carries their last values into the retry of a refused entry', () => {
+    const refusing = vi.fn(() => false);
+    const { rerender, onOpenChange } = setup(true, { data: null, authed: true, addMeasurement: refusing });
+    fireEvent.change(screen.getByPlaceholderText('e.g. Savings account'), { target: { value: 'Brokerage' } });
+    fireEvent.change(screen.getByPlaceholderText('0'), { target: { value: '900' } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(refusing).toHaveBeenCalledTimes(1);
+
+    const accepting = vi.fn(() => true);
+    vi.mocked(usePortfolio).mockReturnValue({ ...singleSourceSeed('Savings'), addMeasurement: accepting } as unknown as ReturnType<typeof usePortfolio>);
+    rerender(<AddMeasurementModal open={true} onOpenChange={onOpenChange} />);
+    expect(screen.getByLabelText('Value for Savings')).toHaveValue('5000');
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(accepting).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'Savings', value: 5000 }),
+      expect.objectContaining({ name: 'Brokerage', value: 900 }),
+    ]);
+  });
+
+  // Value: protects=a balance isn't counted twice when a source typed before the portfolio loaded turns out to exist, spelt with other capitals, stopped or not;
+  // fails_when=the save compares names exactly, so "savings" and "Savings" both go in, or the stopped one gets a double;
+  // why_new=the name check in the new-source form ran before the source was there; seam=none; no_claim=when the context refuses or loads (PortfolioContext mocked; component only)
+  it.each([['active', false], ['stopped', true]])('refuses a new source that turns out to be an %s one', (_what, isPaused) => {
+    const { rerender, onOpenChange } = setup(true, { data: null, authed: true, addMeasurement: vi.fn(() => false) });
+    fireEvent.change(screen.getByPlaceholderText('e.g. Savings account'), { target: { value: 'savings' } });
+    fireEvent.change(screen.getByPlaceholderText('0'), { target: { value: '900' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add source' }));
+
+    const seed = singleSourceSeed('Savings');
+    const addMeasurement = vi.fn(() => true);
+    vi.mocked(usePortfolio).mockReturnValue({
+      ...seed, data: { ...seed.data, refSources: [{ ...seed.data.refSources[0], isPaused }] }, addMeasurement,
+    } as unknown as ReturnType<typeof usePortfolio>);
+    rerender(<AddMeasurementModal open={true} onOpenChange={onOpenChange} />);
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/"savings" already exists/);
+    // Its name is at fault, not its value.
+    expect(screen.getByLabelText('Value for savings')).toBeValid();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove savings' }));
+    if (isPaused) return;
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement).toHaveBeenCalledWith([expect.objectContaining({ name: 'Savings', value: 5000 })]);
+  });
+
+  // Value: protects=a portfolio whose own sources differ only in capitals can still be updated;
+  // fails_when=the check above also compares existing sources with each other;
+  // why_new=no other seed has such a pair, which a spreadsheet can bring; seam=none; no_claim=none
+  it('saves two existing sources that differ only in capitals', () => {
+    const fact = (idSource: string, sourceVl: number) => ({ date: new Date(2024, 0, 1), idSource, sourceVl, currency: 'EUR' });
+    const { addMeasurement } = setup(true, { data: { facts: [fact('Savings', 5000), fact('savings', 40)], refSources: [] } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement.mock.calls[0][0]).toMatchObject([{ name: 'Savings', value: 5000 }, { name: 'savings', value: 40 }]);
+  });
+
+  // Value: protects=a value typed or cleared on purpose is never put back when the portfolio refreshes under the open composer;
+  // fails_when=the late seeding overwrites rows that were already seeded;
+  // why_new=no other test changes the data while the composer is open; seam=none; no_claim=none beyond protects (component only)
+  it('leaves a changed row and a cleared row as they are', () => {
+    const seed = singleSourceSeed('Savings');
+    const fact = (idSource: string, sourceVl: number) => ({ date: new Date(2024, 0, 1), idSource, sourceVl, currency: 'EUR' });
+    const withFacts = (facts: ReturnType<typeof fact>[]) => ({ ...seed, data: { ...seed.data, facts } });
+    const { rerender, onOpenChange } = setup(true, withFacts([fact('Savings', 5000), fact('Cash', 300)]));
+    fireEvent.change(screen.getByLabelText('Value for Savings'), { target: { value: '5100' } });
+    fireEvent.change(screen.getByLabelText('Value for Cash'), { target: { value: '' } });
+
+    vi.mocked(usePortfolio).mockReturnValue({
+      ...withFacts([fact('Savings', 5000), fact('Cash', 300), fact('Pension', 80)]), addMeasurement: vi.fn(() => true),
+    } as unknown as ReturnType<typeof usePortfolio>);
+    rerender(<AddMeasurementModal open={true} onOpenChange={onOpenChange} />);
+    expect(screen.getByLabelText('Value for Savings')).toHaveValue('5100');
+    expect(screen.getByLabelText('Value for Cash')).toHaveValue('');
+    expect(screen.getByLabelText('Value for Pension')).toHaveValue('80');
+  });
+});
+
+describe('AddMeasurementModal — a source without entries', () => {
+  // Cash outlived its entries (the last one was deleted); Savings, when present, has one.
+  const cash = { idSource: 'Cash', volatType: 'Non-volatile', transferableInDays: true, category: 'Bank' };
+  const cashOnly = { data: { facts: [], refSources: [cash], goals: [] } };
+  const withSavings = () => {
+    const seed = singleSourceSeed('Savings');
+    return { ...seed, data: { ...seed.data, refSources: [...seed.data.refSources, cash] } };
+  };
+
+  // Value: protects=a source whose entries were all deleted can take its next one;
+  // fails_when=rows are built from entries alone, so the source is missing while its name still counts as taken;
+  // why_new=every other seed's sources have entries; seam=none; no_claim=what the context keeps after a delete (PortfolioContext mocked; component only)
+  it('takes a new value under its own name and settings', () => {
+    const { addMeasurement } = setup(true, cashOnly);
+    fireEvent.change(screen.getByLabelText('Value for Cash'), { target: { value: '250' } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'Cash', value: 250, currency: 'EUR', volatType: 'Non-volatile', isLiquid: true, category: 'Bank' }),
+    ]);
+  });
+
+  // Value: protects=an untouched source without entries is not saved as zero and doesn't count as an edit;
+  // fails_when=its empty row is saved, or closing the untouched composer asks to discard changes;
+  // why_new=the discard tests' rows all carry a value; seam=none; no_claim=none beyond protects (component only)
+  it('is left out of the save, and of the discard prompt, while its value is blank', () => {
+    const { addMeasurement, onOpenChange } = setup(true, { ...withSavings(), authed: true });
+    expect(screen.getByLabelText('Value for Cash')).toHaveValue('');
+    expect(screen.getByText(/1 source pre-filled/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement).toHaveBeenCalledWith([expect.objectContaining({ name: 'Savings', value: 5000 })]);
   });
 });

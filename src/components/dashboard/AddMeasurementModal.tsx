@@ -15,7 +15,7 @@ import { Sparkline } from '@/components/charts/Sparkline';
 import { Notice } from '@/components/ui/Notice';
 import { HelpHint } from '@/components/ui/help-hint';
 import { Delta } from '@/components/dashboard/Delta';
-import { sanitizeSourceName, parseLocalizedNumber, toEditable } from '@/lib/utils';
+import { isAsFilled, sanitizeSourceName, parseLocalizedNumber, toEditable } from '@/lib/utils';
 import { analytics } from '@/lib/analytics';
 import { ago, formatDate, formatDateShort, money, pct, type FmtCtx } from '@/lib/formatters';
 import { CURRENCIES, type CurrencyConfig } from '@/lib/currencies';
@@ -34,7 +34,8 @@ interface NewSource {
 
 interface ExistingSourceMeta {
   idSource: string;
-  lastValue: number;
+  /** Null while the source has no entries, such as after its last one was deleted. */
+  lastValue: number | null;
   lastCurrency: CurrencyCode;
   volatType: string;
   category: string;
@@ -89,6 +90,18 @@ function parseEntry(val: string | undefined): number | null {
   return typeof parsed === 'number' ? parsed : null;
 }
 
+/** Each source's last value, as the text its row starts with (in the user's number locale) and as the baseline that tells an edit apart. */
+function carryForward(sources: ExistingSourceMeta[], locale: string) {
+  const values: Record<string, string> = {};
+  const baseline: Record<string, number> = {};
+  for (const s of sources) {
+    if (s.lastValue === null) continue;
+    values[s.idSource] = toEditable(s.lastValue, locale);
+    baseline[s.idSource] = s.lastValue;
+  }
+  return { values, baseline };
+}
+
 const coarsePointer = () => typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
 const isMac = () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -124,7 +137,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
     if (open) setDraft(emptyDraft(displayCurrency.code));
     setAddingNewState(open);
   }, [displayCurrency.code]);
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<{ message: string; rowKey?: string } | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [saving, setSaving] = useState(false);
   const errorRef = useRef<HTMLDivElement>(null);
@@ -148,7 +161,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
   }, [data]);
 
   const existingSources: ExistingSourceMeta[] = useMemo(() => {
-    if (!data || data.facts.length === 0) return [];
+    if (!data) return [];
     const liquidMap = new Map<string, boolean>();
     const volatMap = new Map<string, string>();
     const categoryMap = new Map<string, string>();
@@ -164,22 +177,29 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const arr = byId.get(key);
       if (arr) arr.push(fact); else byId.set(key, [fact]);
     }
-    const result: ExistingSourceMeta[] = [];
-    for (const [id, rows] of byId.entries()) {
+    const settings = (id: string) => ({
+      idSource: id,
+      volatType: volatMap.get(id) ?? '',
+      category: categoryMap.get(id) ?? '',
+      isLiquid: liquidMap.get(id) ?? false,
+    });
+    const withEntries = [...byId].map(([id, rows]) => {
       const sorted = [...rows].sort((a, b) => a.date.getTime() - b.date.getTime());
       const latest = sorted[sorted.length - 1];
-      result.push({
-        idSource: id,
+      return {
+        ...settings(id),
         lastValue: latest.sourceVl,
         lastCurrency: latest.currency,
-        volatType: volatMap.get(id) ?? '',
-        category: categoryMap.get(id) ?? '',
-        isLiquid: liquidMap.get(id) ?? false,
         history: sorted.slice(-12).map((r) => r.sourceVl),
-      });
-    }
-    return result.sort((a, b) => b.lastValue - a.lastValue);
-  }, [data, pausedSourceIds]);
+      };
+    });
+    // Blank rows, last: their names count as taken, so the new-source form
+    // can't give them a value.
+    const withoutEntries = [...volatMap.keys()]
+      .filter((id) => !byId.has(id) && !pausedSourceIds.has(id))
+      .map((id) => ({ ...settings(id), lastValue: null, lastCurrency: displayCurrency.code, history: [] }));
+    return [...withEntries.sort((a, b) => b.lastValue - a.lastValue), ...withoutEntries];
+  }, [data, pausedSourceIds, displayCurrency.code]);
 
   // Each snapshot is a full restatement, so paused sources are restated
   // invisibly at their last value on save; omitting them would drop their
@@ -221,25 +241,27 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const d = persistDraft ? loadDraft() : {};
       // Carry-forward: each existing source starts at its last value, so a
       // monthly update is "change what moved". A restored guest draft wins.
-      const carried: Record<string, string> = {};
-      const base: Record<string, number> = {};
-      for (const s of existingSources) {
-        // Written in the user's number locale, whatever the source's currency.
-        carried[s.idSource] = toEditable(s.lastValue, locale);
-        base[s.idSource] = s.lastValue;
-      }
+      const carried = carryForward(existingSources, locale);
       setDate(d.date && d.date <= todayIso ? d.date : todayIso);
-      setEntries({ ...carried, ...(d.entries ?? {}) });
-      setBaseline(base);
+      setEntries({ ...carried.values, ...(d.entries ?? {}) });
+      setBaseline(carried.baseline);
       setCcyOverrides(d.ccyOverrides ?? {});
       setNewSources(d.newSources ?? []);
       // Nothing to carry: the first thing to do is name a source.
       setAddingNew(existingSources.length === 0 && (d.newSources ?? []).length === 0);
-      setValidationError(null);
+      setProblem(null);
       setConfirmDiscard(false);
+    } else if (open) {
+      // Sources that loaded since: an entry replaces its whole day, so a row
+      // left blank would drop its source. Seeded rows keep what was typed or cleared.
+      const late = carryForward(existingSources.filter((s) => baseline[s.idSource] == null), locale);
+      if (Object.keys(late.baseline).length > 0) {
+        setEntries((prev) => ({ ...late.values, ...prev }));
+        setBaseline((prev) => ({ ...late.baseline, ...prev }));
+      }
     }
     prevOpenRef.current = open;
-  }, [open, persistDraft, todayIso, existingSources, locale, setAddingNew]);
+  }, [open, persistDraft, todayIso, existingSources, baseline, locale, setAddingNew]);
 
   useEffect(() => {
     if (!open || !persistDraft) return;
@@ -270,7 +292,8 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
   );
 
   // A row has changed when its value left the carried baseline, its currency
-  // switched, it was cleared, or it is new. Carried rows still save.
+  // switched, it was cleared, or it is new. Carried rows still save. A row
+  // that started blank changes once something is typed.
   const hasCarryForward = Object.keys(baseline).length > 0;
   const changedKeys = useMemo(() => {
     const s = new Set<string>();
@@ -280,12 +303,13 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const overrode = ccyOverrides[key] != null && ccyOverrides[key] !== r.meta.lastCurrency;
       const v = parseEntry(entries[key]);
       const base = baseline[key];
+      if (base == null && !entries[key] && !overrode) continue;
       if (overrode || v == null || base == null || Math.abs(v - base) > 0.005) s.add(key);
     }
     return s;
   }, [allRows, entries, ccyOverrides, baseline, rowKey]);
   const changedCount = changedKeys.size;
-  const unchangedCount = Math.max(0, filledCount - changedCount);
+  const unchangedCount = allRows.filter((r) => !changedKeys.has(rowKey(r)) && parseEntry(entries[rowKey(r)]) !== null).length;
 
   // Each row's change, typed currency → source currency → display currency.
   const totalDelta = useMemo(() => {
@@ -294,7 +318,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const v = parseEntry(entries[rowKey(r)]);
       if (v == null) continue;
       const sourceCcy = rowSourceCcy(r);
-      const last = r.kind === 'existing' ? r.meta.lastValue : 0;
+      const last = r.kind === 'existing' ? r.meta.lastValue ?? 0 : 0;
       const typedInNative = convertAt(v, ccyFor(r), sourceCcy, today);
       const deltaInNative = (Number.isFinite(typedInNative) ? typedInNative : 0) - last;
       const deltaInDisplay = convertAt(deltaInNative, sourceCcy, displayCurrency.code, today);
@@ -348,7 +372,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       else next[k] = val;
       return next;
     });
-    setValidationError(null);
+    setProblem(null);
     setConfirmDiscard(false);
   }
 
@@ -362,7 +386,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
     setNewSources((prev) => prev.filter((s) => s.id !== id));
     setEntries(drop);
     setCcyOverrides(drop);
-    setValidationError(null);
+    setProblem(null);
   }
 
   function sourceFromDraft(): NewSource {
@@ -385,10 +409,16 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
     setAddingNew(false);
   }
 
-  function fail(message: string) {
-    setValidationError(message);
+  /** Shows why the save stopped and moves focus there: to the row whose value is at fault, if one is. */
+  function fail(message: string, atRow?: string) {
+    setProblem({ message, rowKey: atRow });
     setSaving(false);
-    requestAnimationFrame(() => errorRef.current?.focus());
+    requestAnimationFrame(() => {
+      const input = atRow && trapRef.current?.querySelector<HTMLInputElement>('.q-src-row input[aria-invalid="true"]');
+      if (!input) { errorRef.current?.focus(); return; }
+      input.focus();
+      input.select();
+    });
   }
 
   function handleSave() {
@@ -410,24 +440,37 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const converted = convertAt(draftValue, draft.ccy, displayCurrency.code, today);
       draftDisplay = Number.isFinite(converted) ? converted : 0;
     }
+    // An entry replaces its whole day, so skipping a mistyped row would drop its source.
+    for (const r of rows) {
+      const parsed = parseLocalizedNumber(values[rowKey(r)] ?? '');
+      if (typeof parsed === 'string') {
+        fail(`${r.kind === 'existing' ? r.meta.idSource : r.source.name}: ${parsed}`, rowKey(r));
+        return;
+      }
+    }
     if (!rows.some((r) => parseEntry(values[rowKey(r)]) != null)) {
       fail('Enter a value for at least one source.');
       return;
     }
     setSaving(true);
-    setValidationError(null);
+    setProblem(null);
     type Entry = { name: string; value: number; currency: CurrencyCode; isLiquid: boolean; volatType: string; category?: string };
     const payload: Entry[] = [];
     const seen = new Set<string>();
     let newSourceCount = 0;
 
     for (const r of rows) {
-      const num = parseEntry(values[rowKey(r)]);
+      const key = rowKey(r);
+      const num = isAsFilled(values[key], baseline[key], locale) ? baseline[key] : parseEntry(values[key]);
       if (num == null) continue;
       if (r.kind === 'new') newSourceCount++;
       const name = r.kind === 'existing' ? r.meta.idSource : r.source.name;
       const { value: cleanName, error: nameErr } = sanitizeSourceName(name);
       if (nameErr) return fail(`"${name}": ${nameErr}`);
+      // Its name was free when it was typed, but the portfolio has loaded since.
+      if (r.kind === 'new' && existingNamesLower.has(cleanName.toLowerCase())) {
+        return fail(`A source called "${cleanName}" already exists. Remove the new row; if it's a different source, add it again under another name.`);
+      }
       if (seen.has(cleanName)) return fail(`"${cleanName}" appears more than once. Keep one row per source.`);
       seen.add(cleanName);
       payload.push({
@@ -447,8 +490,9 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       payload.push({ ...p, name: cleanName });
     }
 
-    if (isBackfill) addMeasurement(payload, { date: measurementDate });
-    else addMeasurement(payload);
+    const kept = isBackfill ? addMeasurement(payload, { date: measurementDate }) : addMeasurement(payload);
+    // The toast says why; it sits outside this dialog, so say it here too.
+    if (!kept) return fail("This entry wasn't saved. What you typed is still here.");
     if (newSourceCount > 0) analytics.sourceCreated({ count: newSourceCount });
     try { localStorage.removeItem(STORAGE_KEY_ENTRIES); } catch { /* private mode */ }
 
@@ -484,10 +528,11 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
 
   if (!open) return null;
 
+  const prefilled = existingSources.filter((s) => s.lastValue !== null).length;
   const sub = latestSnapshot
     ? `Last entry ${formatDate(latestSnapshot.date)}, ${ago(latestSnapshot.date, today)}.${
-        existingSources.length > 0
-          ? ` ${existingSources.length} ${existingSources.length === 1 ? 'source' : 'sources'} pre-filled; change what moved.`
+        prefilled > 0
+          ? ` ${prefilled} ${prefilled === 1 ? 'source' : 'sources'} pre-filled; change what moved.`
           : ''}`
     : "Your first entry. Add each account with today's balance.";
   const deltaTone = f.tone(totalDelta);
@@ -517,9 +562,9 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
         </div>
 
         <div className="q-modal-body">
-          {validationError && (
+          {problem && problem.rowKey === undefined && (
             <Notice variant="negative" role="alert" style={{ marginBottom: 'var(--s-4)' }}>
-              <div ref={errorRef} tabIndex={-1} style={{ outline: 'none' }}>{validationError}</div>
+              <div id="add-measurement-error" ref={errorRef} tabIndex={-1} style={{ outline: 'none' }}>{problem.message}</div>
             </Notice>
           )}
 
@@ -545,6 +590,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
                 ccy={ccyFor(r)}
                 sourceCcy={rowSourceCcy(r)}
                 changed={changedKeys.has(rowKey(r))}
+                error={problem?.rowKey === rowKey(r) ? problem.message : undefined}
                 locale={f.ctx.locale}
                 onChange={(v) => setEntryFor(r, v)}
                 onCcyChange={(c) => setCcyOverrides((prev) => ({ ...prev, [rowKey(r)]: c }))}
@@ -560,7 +606,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
             {addingNew ? (
               <NewSourceForm
                 draft={draft}
-                onChange={(patch) => { setDraft((d) => ({ ...d, ...patch })); setValidationError(null); }}
+                onChange={(patch) => { setDraft((d) => ({ ...d, ...patch })); setProblem(null); }}
                 nameTaken={draftNameTaken}
                 canAdd={draftCanAdd}
                 onCancel={() => setAddingNew(false)}
@@ -678,7 +724,7 @@ function DateField({ date, todayIso, onChange }: { date: string; todayIso: strin
 
 // ── Per-source row ───────────────────────────────────────
 function SourceEntryRow({
-  rowId, row, value, ccy, sourceCcy, changed, locale, onChange, onCcyChange, onKeyDown, onRemove,
+  rowId, row, value, ccy, sourceCcy, changed, error, locale, onChange, onCcyChange, onKeyDown, onRemove,
   convertAt, today, allCurrencies, displayCurrency,
 }: {
   rowId: string;
@@ -687,6 +733,8 @@ function SourceEntryRow({
   ccy: CurrencyCode;
   sourceCcy: CurrencyCode;
   changed: boolean;
+  /** Why its value stopped the save. Shown in the row, which takes focus and may scroll the dialog's own notice away. */
+  error?: string;
   locale: string;
   onChange: (v: string) => void;
   onCcyChange: (c: CurrencyCode) => void;
@@ -700,9 +748,10 @@ function SourceEntryRow({
   const isNew = row.kind === 'new';
   const name = row.kind === 'existing' ? row.meta.idSource : row.source.name;
   const subMeta = row.kind === 'existing' ? row.meta.category : row.source.category;
-  const lastValue = row.kind === 'existing' ? row.meta.lastValue : 0;
+  const lastValue = row.kind === 'existing' ? row.meta.lastValue ?? 0 : 0;
   const history = row.kind === 'existing' ? row.meta.history : [];
   const deltaId = `delta-${rowId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const errorId = `error-${rowId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const sourceCtx: FmtCtx = { currency: sourceCcy, locale };
 
   const parsed = parseEntry(value);
@@ -754,7 +803,7 @@ function SourceEntryRow({
         {spark.length > 1 && <Sparkline values={spark} tone={sparkTone} />}
       </div>
       <div className="q-src-row-last">
-        {row.kind === 'existing' ? money(lastValue, sourceCtx) : ''}
+        {row.kind === 'existing' && row.meta.lastValue !== null ? money(lastValue, sourceCtx) : ''}
       </div>
       <label className="q-src-row-input">
         <span className="q-src-row-ccy-wrap">
@@ -779,7 +828,8 @@ function SourceEntryRow({
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
           aria-label={`Value for ${name}`}
-          aria-describedby={showDelta ? deltaId : undefined}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : showDelta ? deltaId : undefined}
         />
       </label>
       <div id={deltaId} className={`q-src-row-delta ${deltaClass}`}>
@@ -799,6 +849,7 @@ function SourceEntryRow({
           </span>
         )}
       </div>
+      {error && <p id={errorId} role="alert" className="q-field-error q-src-row-error">{error}</p>}
     </div>
   );
 }

@@ -22,6 +22,7 @@ vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
+import { toast } from 'sonner';
 import { usePortfolio } from '@/contexts/PortfolioContext';
 import { useCurrency } from '@/contexts/CurrencyContext';
 import { MeasurementHistoryModal } from '../MeasurementHistoryModal';
@@ -37,7 +38,8 @@ interface MockFact {
 }
 
 function setupPortfolio(facts: MockFact[]) {
-  const updateMeasurement = vi.fn();
+  // True: the change was kept.
+  const updateMeasurement = vi.fn().mockReturnValue(true);
   const deleteMeasurement = vi.fn();
   vi.mocked(usePortfolio).mockReturnValue({
     data: {
@@ -116,6 +118,50 @@ describe('MeasurementHistoryModal', () => {
     expect((date as Date).getTime()).toBe(new Date('2026-01-15T00:00:00.000Z').getTime());
     expect(idSource).toBe('Checking');
     expect(patch).toEqual({ sourceVl: 1234.56, currency: 'EUR' });
+  });
+
+  // Value: protects=a change the portfolio refused (read-only, say) isn't announced as saved, and stays typed in the open form;
+  // fails_when=the dialog closes with a success toast whatever updateMeasurement answers;
+  // why_new=the test above checks the call, not what follows it; seam=none; no_claim=when the context refuses (PortfolioContext mocked; component only)
+  it('keeps the edit open, with no success toast, when the change is refused', () => {
+    const { updateMeasurement } = setupPortfolio([
+      { date: new Date('2026-01-15T00:00:00.000Z'), idSource: 'Checking', sourceVl: 1000, currency: 'EUR' },
+    ]);
+    updateMeasurement.mockReturnValue(false);
+    render(<MeasurementHistoryModal open={true} onOpenChange={vi.fn()} idSource="Checking" />);
+    const edit = (value: string) => {
+      fireEvent.change(screen.getByLabelText('Entry value'), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: /Save changes/ }));
+    };
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit entry from 15 Jan 2026/ }));
+    edit('1200');
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Entry value')).toHaveValue('1200');
+    expect(screen.getByRole('alert')).toHaveTextContent(/wasn't saved/);
+    // The value itself is fine; only one that doesn't read is marked.
+    expect(screen.getByLabelText('Entry value')).toBeValid();
+    edit('12oo');
+    expect(screen.getByLabelText('Entry value')).toBeInvalid();
+
+    updateMeasurement.mockReturnValue(true);
+    edit('1250');
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText('Entry value')).toBeNull();
+  });
+
+  // Value: protects=an entry's value stays exactly as stored when only its currency is edited;
+  // fails_when=the form's text, which is rounded or could read as a thousands group, is stored instead;
+  // why_new=the tests above use whole values; seam=none; no_claim=none
+  it('keeps a value with three decimals when only the currency changes', () => {
+    const { updateMeasurement } = setupPortfolio([
+      { date: new Date('2026-01-15T00:00:00.000Z'), idSource: 'Checking', sourceVl: 1234.567, currency: 'EUR' },
+    ]);
+    render(<MeasurementHistoryModal open={true} onOpenChange={vi.fn()} idSource="Checking" />);
+    fireEvent.click(screen.getByRole('button', { name: /Edit entry from 15 Jan 2026/ }));
+    fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'USD' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save changes/ }));
+    expect(updateMeasurement.mock.calls[0][2].sourceVl).toBe(1234.567);
   });
 
   it('opens the delete confirm dialog and calls deleteMeasurement on confirm', () => {

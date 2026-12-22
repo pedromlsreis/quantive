@@ -58,7 +58,7 @@ const AllocationsPage = () => {
   }, [snapshots]);
 
   if (isLoading) return <PageSkeleton />;
-  if (!data) return <RouteEmpty title="Allocations" sentence="How your net worth splits across sources, and how much of it is liquid." />;
+  if (!data?.facts.length) return <RouteEmpty title="Allocations" sentence="How your net worth splits across sources, and how much of it is liquid." />;
   if (!agg) {
     return (
       <div className="q-empty">

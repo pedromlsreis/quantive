@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent } from '@testing-library/react';
 
+const { route } = vi.hoisted(() => ({ route: { pathname: '/dashboard' } }));
 vi.mock('react-router-dom', () => ({
   useNavigate: () => vi.fn(),
+  useLocation: () => route,
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -44,20 +46,20 @@ import { usePreferences } from '@/contexts/PreferencesContext';
 import { Topbar } from '../Topbar';
 
 type AuthShape = { user: { id: string } | null };
-type PortfolioShape = { data: object | null; isMockData: boolean; clearData: ReturnType<typeof vi.fn>; readOnlyReason: ReadOnlyReason | null };
+type PortfolioShape = { data: object | null; isMockData: boolean; leaveDemo: ReturnType<typeof vi.fn>; readOnlyReason: ReadOnlyReason | null };
 type PrefsShape = { privacyMode: boolean; setPrivacyMode: ReturnType<typeof vi.fn> };
 
 function setup({
   user = null,
   isMockData = false,
   privacyMode = false,
-  data = {},
+  data = { facts: [{}], refSources: [] },
   readOnlyReason = null,
 }: { user?: AuthShape['user']; isMockData?: boolean; privacyMode?: boolean; data?: object | null; readOnlyReason?: ReadOnlyReason | null } = {}) {
   const setPrivacyMode = vi.fn();
-  const clearData = vi.fn();
+  const leaveDemo = vi.fn();
   vi.mocked(useAuth).mockReturnValue({ user } as unknown as ReturnType<typeof useAuth>);
-  vi.mocked(usePortfolio).mockReturnValue({ data, isMockData, clearData, readOnlyReason } as PortfolioShape as unknown as ReturnType<typeof usePortfolio>);
+  vi.mocked(usePortfolio).mockReturnValue({ data, isMockData, leaveDemo, readOnlyReason } as PortfolioShape as unknown as ReturnType<typeof usePortfolio>);
   vi.mocked(usePreferences).mockReturnValue({ privacyMode, setPrivacyMode } as PrefsShape as unknown as ReturnType<typeof usePreferences>);
 
   const onAdd = vi.fn();
@@ -72,11 +74,12 @@ function setup({
       onFeedback={onFeedback}
     />,
   );
-  return { setPrivacyMode, clearData, onAdd, onSignIn, onSignUp, onFeedback };
+  return { setPrivacyMode, leaveDemo, onAdd, onSignIn, onSignUp, onFeedback };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  route.pathname = '/dashboard';
 });
 
 describe('Topbar — privacy toggle', () => {
@@ -135,15 +138,41 @@ describe('Topbar — right-aligned action cluster', () => {
   });
 
   it('offers a signed-in user their own numbers instead of sign-up while on the demo', () => {
-    const { onAdd, onSignUp, clearData } = setup({ user: { id: 'u1' }, isMockData: true });
+    const { onAdd, onSignUp, leaveDemo } = setup({ user: { id: 'u1' }, isMockData: true });
     fireEvent.click(screen.getByRole('button', { name: /use my own numbers/i }));
-    expect(clearData).toHaveBeenCalledTimes(1);
+    expect(leaveDemo).toHaveBeenCalledTimes(1);
     expect(onAdd).toHaveBeenCalledTimes(1);
     expect(onSignUp).not.toHaveBeenCalled();
   });
 
   it('leaves the first entry to the empty state: no topbar primary without data', () => {
     setup({ data: null });
+    expect(document.querySelector('.q-topbar-add')).toBeNull();
+  });
+
+  // Value: protects=one primary action per screen when only a goal is stored and each page shows its first-entry state;
+  // fails_when=the Topbar shows Add entry for any stored content, beside the page's own Add your first entry;
+  // why_new=the test above has nothing stored at all; seam=none; no_claim=the pages' own states (noEntries.test.tsx; component only)
+  it('leaves the first entry to the empty state when only a goal is stored', () => {
+    setup({ data: { facts: [], refSources: [], goals: [{}] } });
+    expect(document.querySelector('.q-topbar-add')).toBeNull();
+  });
+
+  // Value: protects=one primary action per screen while a portfolio has goals or sources but no entries;
+  // fails_when=Add entry sits beside a page's own Add your first entry, or a page without that button has no way to add one;
+  // why_new=the tests above have entries or nothing at all; seam=none; no_claim=the pages' own states (SourcesPage.test.tsx, noEntries.test.tsx; component only)
+  it.each([
+    ['/dashboard', false], ['/performance', false], ['/allocations', false], ['/forecast', false],
+    ['/sources', true], ['/goals', true], ['/settings', true],
+  ])('without entries, on %s, offers one: %s', (pathname, offered) => {
+    route.pathname = pathname;
+    setup({ data: { facts: [], refSources: [{}], goals: [{}] } });
+    expect(document.querySelectorAll('.q-topbar-add')).toHaveLength(offered ? 1 : 0);
+  });
+
+  it('leaves the first entry to Sources while it has none to list', () => {
+    route.pathname = '/sources';
+    setup({ data: { facts: [], refSources: [], goals: [{}] } });
     expect(document.querySelector('.q-topbar-add')).toBeNull();
   });
 

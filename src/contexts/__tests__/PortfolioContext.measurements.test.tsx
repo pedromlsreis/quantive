@@ -188,15 +188,17 @@ describe('PortfolioContext — measurement edit/delete', () => {
     expect(fact?.sourceVl).toBe(1000); // unchanged
   });
 
-  it('updateMeasurement is a silent no-op when no fact matches', async () => {
+  it('updateMeasurement reports an entry that is no longer there', async () => {
     seedBlob();
     const { result } = renderHook(() => usePortfolio(), { wrapper });
     await waitFor(() => expect(result.current.data).not.toBeNull());
 
     const before = result.current.data!.facts.length;
+    let kept: unknown;
     act(() => {
-      result.current.updateMeasurement(new Date('2099-06-01T00:00:00.000Z'), 'Checking', { sourceVl: 0 });
+      kept = result.current.updateMeasurement(new Date('2099-06-01T00:00:00.000Z'), 'Checking', { sourceVl: 0 });
     });
+    expect(kept).toBe(false);
     expect(result.current.data!.facts).toHaveLength(before);
     // Funnel hygiene: phantom no-op edits must not pollute analytics.
     expect(measurementEdited).not.toHaveBeenCalled();
@@ -207,14 +209,16 @@ describe('PortfolioContext — measurement edit/delete', () => {
     const { result } = renderHook(() => usePortfolio(), { wrapper });
     await waitFor(() => expect(result.current.data).not.toBeNull());
 
+    let kept: unknown;
     act(() => {
       // Same values as the seed — should short-circuit.
-      result.current.updateMeasurement(
+      kept = result.current.updateMeasurement(
         new Date('2026-01-15T00:00:00.000Z'),
         'Checking',
         { sourceVl: 1000, currency: 'EUR' },
       );
     });
+    expect(kept).toBe(true);
     expect(measurementEdited).not.toHaveBeenCalled();
   });
 
