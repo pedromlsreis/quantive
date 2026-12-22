@@ -342,12 +342,11 @@ export async function listRevisions(client: Client, portfolioId: string): Promis
 /**
  * Decrypts one earlier version. A version from before a key rotation needs
  * the retired key, which only the owner keeps (portfolio_key_history).
- * Resolves with the content without its name, like LoadedPortfolio.content.
  */
 export async function openRevision(
   client: Client,
   args: { userId: string; dataKey: Uint8Array; meta: ExtraPortfolioMeta; currentKey: Uint8Array; revision: number },
-): Promise<Record<string, unknown>> {
+): Promise<{ name: string; content: Record<string, unknown> }> {
   const { userId, dataKey, meta, currentKey, revision } = args;
   const { data: row, error } = await client
     .from('portfolio_revisions')
@@ -382,7 +381,7 @@ export async function openRevision(
       portfolioId: meta.id,
       keyEpoch: row.key_epoch,
     });
-    return decodeContent(plaintext).content;
+    return decodeContent(plaintext);
   } finally {
     retired?.fill(0);
   }

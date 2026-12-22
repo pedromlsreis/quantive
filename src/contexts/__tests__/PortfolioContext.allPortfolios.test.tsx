@@ -1525,7 +1525,7 @@ describe('a lock or an account change while a key is made or used', () => {
     const slowRevision = deferred();
     vi.mocked(openRevision).mockImplementationOnce(async () => {
       await slowRevision.promise;
-      return { facts: [{ date: '2026-01-31', idSource: 'House', sourceVl: 666, currency: 'EUR' }], refSources: [], goals: [] };
+      return { name: 'Joint', content: { facts: [{ date: '2026-01-31', idSource: 'House', sourceVl: 666, currency: 'EUR' }], refSources: [], goals: [] } };
     });
     let restoring!: Promise<boolean>;
     act(() => { restoring = result.current.restorePortfolioVersion('p1', 1); });
@@ -1903,7 +1903,7 @@ describe('A version restored into a shared portfolio that failed to open', () =>
     const { result } = await openPersonal();
     vi.mocked(fetchPortfolio).mockRejectedValueOnce(new Error('network error'));
     await act(async () => { await result.current.switchPortfolio('p1'); });
-    vi.mocked(openRevision).mockResolvedValue(joint().content);
+    vi.mocked(openRevision).mockResolvedValue({ name: 'Joint', content: joint().content });
     await act(async () => { await result.current.restorePortfolioVersion('p1', 1); });
     expect(result.current.data?.facts.map((f) => f.idSource)).toEqual(['House']);
     let kept: unknown;

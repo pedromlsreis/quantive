@@ -265,6 +265,25 @@ describe('saving', () => {
     expect(toast.warning).not.toHaveBeenCalled();
   });
 
+  // Value: protects=a partner's correction survives when this tab's save landed without an answer; fails_when=the history isn't asked for the version after this tab's own;
+  // why_new=the conflict test above has every answer arrive; seam=none; no_claim=which edits are replayed (portfolioSync.test.ts; portfolios mocked, unit only)
+  it('recognises its own save in the history after a lost answer', async () => {
+    const { result } = await openP1();
+    const entry = (value: number) => ({ ...loaded('p1', 'Joint', 3, value), content: { ...loaded('p1', 'Joint').content, facts: [{ date: '2026-01-31', idSource: 'Joint account', sourceVl: value, currency: 'EUR' }] } });
+    vi.mocked(savePortfolio).mockRejectedValueOnce(new Error('AbortError'));
+    await act(async () => { result.current.addMeasurement([{ name: 'Joint account', value: 150, currency: 'EUR' }], { date: new Date(2026, 0, 31) }); });
+    await waitFor(() => expect(result.current.syncStatus).toBe('error'));
+
+    vi.mocked(savePortfolio).mockResolvedValue({ status: 'conflict', revision: 3 });
+    vi.mocked(fetchPortfolio).mockResolvedValue(entry(175));
+    vi.mocked(openRevision).mockResolvedValue({ name: 'Joint', content: entry(150).content });
+    await act(async () => { result.current.retrySync(); });
+    await waitFor(() => expect(result.current.syncStatus).not.toBe('error'));
+    expect(vi.mocked(openRevision).mock.calls[0][1]).toMatchObject({ revision: 2, meta: { id: 'p1', revision: 3 } });
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([175]);
+    expect(savePortfolio).toHaveBeenCalledTimes(2);
+  });
+
   it('drops a rename that now clashes with a source the partner added, and says so', async () => {
     const { result } = await openP1();
     const theirs = loaded('p1', 'Joint', 4);
@@ -382,9 +401,12 @@ describe('managing', () => {
   it('restores an earlier version as a new save', async () => {
     const { result } = await openP1();
     vi.mocked(openRevision).mockResolvedValue({
-      facts: [{ date: '2025-12-31', idSource: 'Joint account', sourceVl: 42, currency: 'EUR' }],
-      refSources: [{ idSource: 'Joint account', volatType: 'Non-volatile', transferableInDays: true }],
-      goals: [],
+      name: 'Joint',
+      content: {
+        facts: [{ date: '2025-12-31', idSource: 'Joint account', sourceVl: 42, currency: 'EUR' }],
+        refSources: [{ idSource: 'Joint account', volatType: 'Non-volatile', transferableInDays: true }],
+        goals: [],
+      },
     });
     let ok = false;
     await act(async () => { ok = await result.current.restorePortfolioVersion('p1', 1); });

@@ -326,10 +326,11 @@ describe('earlier versions', () => {
     expect(versions.map((v) => v.revision)).toEqual([2, 1]);
     expect(versions[0]).toMatchObject({ keyEpoch: 1, savedBy: USER_A });
 
-    const content = await openRevision(client, {
+    const { name, content } = await openRevision(client, {
       userId: USER_A, dataKey: dk, meta: { ...created.meta, revision: 3 }, currentKey: created.portfolioKey, revision: 2,
     });
     expect((content.facts as unknown[]).length).toBe(1);
+    expect(name).toBe('Joint');
   });
 
   it('opens a version from before a rotation with the retired key', async () => {
@@ -342,7 +343,7 @@ describe('earlier versions', () => {
     });
     expect(outcome.status).toBe('ok');
 
-    const content = await openRevision(client, {
+    const { content } = await openRevision(client, {
       userId: USER_A, dataKey: dk, meta: { ...created.meta, revision: 3, keyEpoch: 2 }, currentKey: portfolioKey!, revision: 2,
     });
     expect((content.facts as unknown[]).length).toBe(1);

@@ -20,20 +20,26 @@ const values = (d: PortfolioData | null) => (d?.facts ?? []).map((f) => `${f.dat
 /** A server holding one portfolio: saves are a compare-and-swap on revision and epoch. */
 function server(initial: SyncDoc) {
   const stored = { doc: initial };
+  /** Versions a save replaced, by revision. */
+  const history = new Map<number, SyncDoc>();
+  const replace = (doc: SyncDoc) => {
+    history.set(stored.doc.meta.revision, stored.doc);
+    stored.doc = doc;
+  };
   const saves: Array<{ meta: ExtraPortfolioMeta; data: PortfolioData | null }> = [];
   const save = vi.fn(async (m: ExtraPortfolioMeta, d: PortfolioData | null): Promise<SaveOutcome> => {
     saves.push({ meta: m, data: d });
     if (m.revision !== stored.doc.meta.revision || m.keyEpoch !== stored.doc.meta.keyEpoch) {
       return { status: 'conflict', revision: stored.doc.meta.revision };
     }
-    stored.doc = { meta: { ...m, revision: m.revision + 1 }, data: d };
+    replace({ meta: { ...m, revision: m.revision + 1 }, data: d });
     return { status: 'ok', revision: m.revision + 1 };
   });
   /** Someone else's save lands. */
   const external = (d: PortfolioData | null, name = stored.doc.meta.name) => {
-    stored.doc = { meta: { ...stored.doc.meta, name, revision: stored.doc.meta.revision + 1 }, data: d };
+    replace({ meta: { ...stored.doc.meta, name, revision: stored.doc.meta.revision + 1 }, data: d });
   };
-  return { stored, saves, save, external };
+  return { stored, history, saves, save, external };
 }
 
 function deps(overrides: Partial<PortfolioSyncDeps> = {}): PortfolioSyncDeps {
@@ -41,6 +47,7 @@ function deps(overrides: Partial<PortfolioSyncDeps> = {}): PortfolioSyncDeps {
     save: vi.fn(),
     rotate: vi.fn(),
     fetch: vi.fn(),
+    fetchVersion: vi.fn(async () => null),
     onView: vi.fn(),
     onSaved: vi.fn(),
     onState: vi.fn(),
@@ -84,6 +91,8 @@ describe('PortfolioSync', () => {
     expect(values(sync.doc.data)).toEqual(values(srv.stored.doc.data));
     expect(d.onView).toHaveBeenCalledTimes(1);
     expect(d.onDropped).not.toHaveBeenCalled();
+    // Every write got its answer, so there is nothing to look up.
+    expect(d.fetchVersion).not.toHaveBeenCalled();
   });
 
   it('drops edits that no longer apply after a replay and reports them', async () => {
@@ -165,7 +174,7 @@ describe('PortfolioSync', () => {
 
   // Value: protects=a save that landed although its answer was lost isn't applied again, which can store an entry twice or undo the edit;
   // fails_when=the conflict it causes is taken for someone else's save, and its edits are replayed on top of themselves;
-  // why_new=the failed saves above never reach the server; seam=fake server that stores, then drops the answer; no_claim=a partner who saved before the retry (then the edits are replayed)
+  // why_new=the failed saves above never reach the server; seam=fake server that stores, then drops the answer; no_claim=how a real request fails (portfolios.ts)
   describe('when a save lands but its answer is lost', () => {
     const update: PortfolioOp = { type: 'updateEntry', date: day(1), idSource: 'Savings', patch: { sourceVl: 150 } };
     const enter: PortfolioOp = { type: 'addEntries', date: day(1), entries: [{ name: 'Savings', value: 150, currency: 'EUR' }] };
@@ -174,7 +183,7 @@ describe('PortfolioSync', () => {
     const rename: PortfolioOp = { type: 'renameSource', from: 'Savings', to: 'Fund' };
 
     /** Edits queued behind a first save, so they go out as one; that save lands, but the next `times` answers are lost. */
-    function losing(times: number, ops: PortfolioOp[]) {
+    function losing(times: number, ops: PortfolioOp[], partner?: (stored: PortfolioData) => PortfolioData) {
       const srv = server({ meta, data: data([1, 'Savings', 100]) });
       let left = times;
       const save = vi.fn(async (m: ExtraPortfolioMeta, d: PortfolioData | null) => {
@@ -182,7 +191,13 @@ describe('PortfolioSync', () => {
         if (srv.saves.length > 1 && left-- > 0) throw new TypeError('Failed to fetch');
         return outcome;
       });
-      const d = deps({ save, fetch: async () => srv.stored.doc });
+      const d = deps({
+        save,
+        fetch: async () => srv.stored.doc,
+        fetchVersion: vi.fn(async (_latest, revision) => srv.history.get(revision) ?? null),
+        // The wait before the retry is when the partner saves.
+        delay: async () => { if (partner) srv.external(partner(srv.stored.doc.data!)); },
+      });
       const sync = new PortfolioSync(srv.stored.doc, d);
       sync.rename('Ours');
       ops.forEach((op) => sync.apply(op));
@@ -212,12 +227,46 @@ describe('PortfolioSync', () => {
       expect(d.onDropped).not.toHaveBeenCalled();
     });
 
-    it('is recognised on a refetch too', async () => {
-      const { srv, sync } = losing(2, [enter, rename]);
+    it('is recognised on a refetch too, which ends the error state', async () => {
+      const { srv, d, sync } = losing(2, [enter, rename]);
       expect(await sync.flush()).toBe('error');
-      expect(sync.adopt(srv.stored.doc)).toBe(true);
+      sync.adopt(srv.stored.doc);
+      expect(await sync.flush()).toBe('synced');
       expect(values(sync.doc.data)).toEqual(['1:Fund=150']);
       expect(sync.settled).toBe(true);
+      expect(d.onState).toHaveBeenLastCalledWith('synced');
+    });
+
+    const correct = (stored: PortfolioData): PortfolioData => ({ ...stored, facts: stored.facts.map((f) => ({ ...f, sourceVl: 175 })) });
+    const addDay2 = (stored: PortfolioData): PortfolioData => ({ ...stored, facts: [...stored.facts, { ...stored.facts[0], date: day(2), sourceVl: 9 }] });
+    it.each<[string, PortfolioOp[], (stored: PortfolioData) => PortfolioData, string[]]>([
+      ["keeps a partner's correction of the entry", [enter], correct, ['1:Savings=175']],
+      ["keeps a partner's correction of the renamed entry", [enter, rename], correct, ['1:Fund=175']],
+      ['stores a delete, its undo and a rename once', [remove, undo, rename], addDay2, ['1:Fund=100', '2:Fund=9']],
+      ['reports no change as lost', [update, rename], addDay2, ['1:Fund=150', '2:Fund=9']],
+    ])('and a partner saves before the retry: %s', async (_what, ops, partner, stored) => {
+      const { srv, d, sync } = losing(1, ops, partner);
+      expect(await sync.flush()).toBe('synced');
+      expect(values(srv.stored.doc.data)).toEqual(stored);
+      expect(values(sync.doc.data)).toEqual(stored);
+      expect(d.onDropped).not.toHaveBeenCalled();
+      expect(sync.settled).toBe(true);
+    });
+
+    it('keeps the edits and tries again later when the history cannot be read', async () => {
+      const { srv, d, sync } = losing(1, [enter], correct);
+      vi.mocked(d.fetchVersion).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      expect(await sync.flush()).toBe('error');
+      expect(values(srv.stored.doc.data)).toEqual(['1:Savings=175']);
+      expect(await sync.flush()).toBe('synced');
+      expect(values(srv.stored.doc.data)).toEqual(['1:Savings=175']);
+    });
+
+    it('replays the edits when the history no longer has that version', async () => {
+      const { srv, d, sync } = losing(1, [enter], addDay2);
+      vi.mocked(d.fetchVersion).mockResolvedValue(null);
+      expect(await sync.flush()).toBe('synced');
+      expect(values(srv.stored.doc.data)).toEqual(['1:Savings=150', '2:Savings=9']);
     });
   });
 

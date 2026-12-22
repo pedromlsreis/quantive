@@ -993,6 +993,21 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         adoptPortfolioKey(loaded);
         return { meta: loaded.meta, data: extraPortfolioData(loaded.content) };
       },
+      fetchVersion: async (portfolioId: string, latest: ExtraPortfolioMeta, revision: number): Promise<SyncDoc | null> => {
+        const { userId, dk } = requireKeys();
+        const currentKey = getPortfolioKey(portfolioId);
+        if (!currentKey) throw new PortfolioLockedError();
+        try {
+          const { name, content } = await openRevision(supabase, { userId, dataKey: dk, meta: latest, currentKey, revision });
+          return { meta: { ...latest, name, revision }, data: extraPortfolioData(content) };
+        } catch (e) {
+          // A lock meanwhile zeroed the keys the version needs.
+          if (getDataKey() !== dk) throw new PortfolioLockedError();
+          // PostgREST's "no such row": the version, or a retired key for it, isn't kept.
+          if ((e as { code?: unknown } | null)?.code === 'PGRST116') return null;
+          throw e;
+        }
+      },
       onView: (portfolioId: string, doc: SyncDoc) => {
         putExtraMeta(doc.meta);
         refreshAll();
@@ -1072,6 +1087,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       save: (meta, next) => h().save(portfolioId, meta, next),
       rotate: (meta, next) => h().rotate(portfolioId, meta, next),
       fetch: () => h().fetch(portfolioId),
+      fetchVersion: (latest, revision) => h().fetchVersion(portfolioId, latest, revision),
       onView: (view) => h().onView(portfolioId, view),
       onSaved: (meta) => h().onSaved(portfolioId, meta),
       onState: (state) => h().onState(portfolioId, state),
@@ -1382,7 +1398,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     const currentKey = getPortfolioKey(portfolioId);
     if (!user || !sync || !dk || !currentKey || refuseReadOnly(portfolioId)) return false;
     try {
-      const content = await openRevision(supabase, { userId: user.id, dataKey: dk, meta: sync.doc.meta, currentKey, revision });
+      const { content } = await openRevision(supabase, { userId: user.id, dataKey: dk, meta: sync.doc.meta, currentKey, revision });
       // A lock meanwhile zeroed both keys in place, and a server could have
       // made a version for zeroed keys: apply it only while both are live.
       if (getDataKey() !== dk) throw new PortfolioLockedError();
