@@ -22,7 +22,7 @@ export function Topbar({
 }) {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { data, isMockData, clearData, readOnlyReason } = usePortfolio();
+  const { data, isMockData, leaveDemo, readOnlyReason } = usePortfolio();
   const { privacyMode, setPrivacyMode } = usePreferences();
 
   // One primary action per state. Guests on the demo keep the sign-up path;
@@ -33,7 +33,7 @@ export function Topbar({
           label: 'Use my own numbers',
           Icon: Plus,
           onClick: () => {
-            clearData();
+            leaveDemo();
             navigate('/dashboard');
             onAdd();
           },

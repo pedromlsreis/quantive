@@ -937,6 +937,23 @@ describe('personal writes', () => {
     expect(result.current.data).toBe(demo);
   });
 
+  // Value: protects=an account never takes in demo figures: a change to the demo is saved nowhere, and the first entry of its own is saved alone;
+  // fails_when=editing the demo uploads it as the user's portfolio, or the first entry carries the demo's rows or goals;
+  // why_new=the demo tests in PortfolioContext.demo.test.tsx run as a guest; seam=none; no_claim=libsodium or the row itself (upsert mocked; unit only)
+  it('saves the first entry but no change to the demo', async () => {
+    db.personal = null;
+    const { result } = await openPersonal();
+    act(() => { result.current.loadMockData(); });
+    const { date, idSource } = result.current.data!.facts[0];
+    await act(async () => { result.current.updateMeasurement(date, idSource, { sourceVl: 424_242 }); });
+    expect(result.current.data!.facts[0].sourceVl).toBe(424_242);
+    expect(upsertEncryptedSnapshot).not.toHaveBeenCalled();
+    await act(async () => { result.current.addMeasurement([{ name: 'Savings', value: 150, currency: 'EUR' }]); });
+    await waitFor(() => expect(storedValues()).toEqual([150]));
+    expect(db.personal!.goals).toEqual([]);
+    expect(result.current.isMockData).toBe(false);
+  });
+
   // Value: protects=a personal snapshot that can't be decrypted counts as a failed load, so entries can't overwrite it;
   // fails_when=an undecryptable snapshot reads as an empty Personal and the next entry is saved over it;
   // why_new=the refusal tests above fail the read itself, not the decryption; seam=none; no_claim=libsodium itself (decode mocked; unit only)
@@ -1794,6 +1811,24 @@ describe('The goals an import keeps', () => {
     await act(async () => { release(); await importing; });
     expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([70]);
     expect(JSON.parse(localStorage.getItem('portfolio-data')!).goals).toEqual([]);
+  });
+});
+
+describe('Undoing a delete', () => {
+  // Value: protects=an entry deleted from a shared portfolio can't be put into Personal by Undo;
+  // fails_when=Undo, pressed after a switch, restores into the portfolio open then;
+  // why_new=the undo tests in PortfolioContext.measurements.test.tsx have one portfolio; seam=none; no_claim=the toast itself (sonner mocked)
+  it('is refused once another portfolio is open', async () => {
+    const { result } = await openPersonal();
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    const { date, idSource } = result.current.data!.facts[0];
+    await act(async () => { result.current.deleteMeasurement(date, idSource); });
+    const undo = toast.success.mock.calls.at(-1)![1] as { action: { onClick: () => void } };
+    await act(async () => { await result.current.switchPortfolio('personal'); });
+    await act(async () => { undo.action.onClick(); });
+    expect(result.current.data?.facts.map((f) => f.idSource)).toEqual(['Savings']);
+    expect(upsertEncryptedSnapshot).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/another portfolio/));
   });
 });
 

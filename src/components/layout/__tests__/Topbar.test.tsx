@@ -44,7 +44,7 @@ import { usePreferences } from '@/contexts/PreferencesContext';
 import { Topbar } from '../Topbar';
 
 type AuthShape = { user: { id: string } | null };
-type PortfolioShape = { data: object | null; isMockData: boolean; clearData: ReturnType<typeof vi.fn>; readOnlyReason: ReadOnlyReason | null };
+type PortfolioShape = { data: object | null; isMockData: boolean; leaveDemo: ReturnType<typeof vi.fn>; readOnlyReason: ReadOnlyReason | null };
 type PrefsShape = { privacyMode: boolean; setPrivacyMode: ReturnType<typeof vi.fn> };
 
 function setup({
@@ -55,9 +55,9 @@ function setup({
   readOnlyReason = null,
 }: { user?: AuthShape['user']; isMockData?: boolean; privacyMode?: boolean; data?: object | null; readOnlyReason?: ReadOnlyReason | null } = {}) {
   const setPrivacyMode = vi.fn();
-  const clearData = vi.fn();
+  const leaveDemo = vi.fn();
   vi.mocked(useAuth).mockReturnValue({ user } as unknown as ReturnType<typeof useAuth>);
-  vi.mocked(usePortfolio).mockReturnValue({ data, isMockData, clearData, readOnlyReason } as PortfolioShape as unknown as ReturnType<typeof usePortfolio>);
+  vi.mocked(usePortfolio).mockReturnValue({ data, isMockData, leaveDemo, readOnlyReason } as PortfolioShape as unknown as ReturnType<typeof usePortfolio>);
   vi.mocked(usePreferences).mockReturnValue({ privacyMode, setPrivacyMode } as PrefsShape as unknown as ReturnType<typeof usePreferences>);
 
   const onAdd = vi.fn();
@@ -72,7 +72,7 @@ function setup({
       onFeedback={onFeedback}
     />,
   );
-  return { setPrivacyMode, clearData, onAdd, onSignIn, onSignUp, onFeedback };
+  return { setPrivacyMode, leaveDemo, onAdd, onSignIn, onSignUp, onFeedback };
 }
 
 beforeEach(() => {
@@ -135,9 +135,9 @@ describe('Topbar — right-aligned action cluster', () => {
   });
 
   it('offers a signed-in user their own numbers instead of sign-up while on the demo', () => {
-    const { onAdd, onSignUp, clearData } = setup({ user: { id: 'u1' }, isMockData: true });
+    const { onAdd, onSignUp, leaveDemo } = setup({ user: { id: 'u1' }, isMockData: true });
     fireEvent.click(screen.getByRole('button', { name: /use my own numbers/i }));
-    expect(clearData).toHaveBeenCalledTimes(1);
+    expect(leaveDemo).toHaveBeenCalledTimes(1);
     expect(onAdd).toHaveBeenCalledTimes(1);
     expect(onSignUp).not.toHaveBeenCalled();
   });

@@ -60,7 +60,7 @@ interface ActionDef {
 
 export function GlobalSearch({ onAdd, onSignUp, onFeedback }: { onAdd: () => void; onSignUp: () => void; onFeedback: () => void }) {
   const navigate = useNavigate();
-  const { allSources, snapshots, isMockData, clearData } = usePortfolio();
+  const { allSources, snapshots, isMockData, leaveDemo } = usePortfolio();
   const { user, signOut } = useAuth();
   const { status, lock, hasRecovery } = useKeySession();
   const { privacyMode, setPrivacyMode } = usePreferences();
@@ -153,7 +153,7 @@ export function GlobalSearch({ onAdd, onSignUp, onFeedback }: { onAdd: () => voi
             label: 'Use my own numbers',
             keywords: 'use my own numbers clear demo add entry track',
             icon: <Plus size={14} />,
-            run: () => { clearData(); navigate('/dashboard'); onAdd(); },
+            run: () => { leaveDemo(); navigate('/dashboard'); onAdd(); },
           }
         : isMockData
         ? {
@@ -228,7 +228,7 @@ export function GlobalSearch({ onAdd, onSignUp, onFeedback }: { onAdd: () => voi
     return out;
   }, [
     query, allSources, snapshots, navigate, onAdd, onSignUp, onFeedback,
-    isMockData, clearData, privacyMode, setPrivacyMode, user, hasRecovery, status, lock, signOut,
+    isMockData, leaveDemo, privacyMode, setPrivacyMode, user, hasRecovery, status, lock, signOut,
   ]);
 
   // Keep active index in range when results change.

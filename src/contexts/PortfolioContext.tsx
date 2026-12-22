@@ -64,7 +64,8 @@ import { PortfolioSync, type RotateOutcome, type SyncDoc, type SyncState } from 
 import { removeMember } from '@/lib/portfolioSharing';
 
 const STORAGE_KEY = 'portfolio-data';
-const MOCK_FLAG_KEY = 'portfolio-data-is-mock'; // Track ephemeral mock data
+// No longer written; older versions kept it, so the watcher still clears it.
+const MOCK_FLAG_KEY = 'portfolio-data-is-mock';
 // Per-user / cross-user client caches wiped by the user-id watcher on
 // sign-out and account-switch. Mirrors the encryption.md §8.3 contract:
 // nothing user-tied survives an identity transition in this browser.
@@ -255,6 +256,17 @@ function extraPortfolioData(content: Record<string, unknown>): PortfolioData | n
   return nullIfEmpty(normalisePortfolio(content as Partial<RawCloudPortfolio>, 'portfolio-load').data);
 }
 
+/** A guest's own portfolio from this browser, or null when there is none to read. */
+function readGuestData(): PortfolioData | null {
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    return stored ? nullIfEmpty(normalisePortfolio(JSON.parse(stored) as Partial<RawCloudPortfolio>, 'local-cache').data) : null;
+  } catch (e) {
+    console.error('Failed to load cached data:', e);
+    return null;
+  }
+}
+
 export type SyncStatus = 'idle' | 'syncing' | 'error' | 'synced';
 
 /** `refused`: the portfolio took no edit at all (read-only, still loading, or failed to load), as opposed to one that changed nothing. */
@@ -272,7 +284,8 @@ interface PortfolioContextType {
   dateRange: [Date, Date] | null;
   loadFile: (file: File) => Promise<void>;
   loadMockData: () => void;
-  clearData: () => void;
+  /** Closes the demo and shows the user's own portfolio again, if they have one. */
+  leaveDemo: () => void;
   /** False when the portfolio refused the entry (a toast says why), so the caller keeps what was typed. */
   addMeasurement: (entries: NewEntry[], opts?: { date?: Date }) => boolean;
   /**
@@ -435,8 +448,12 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   // login. The cloud-load effect clears it on success/error/no-user.
   const [isCloudLoading, setIsCloudLoading] = useState<boolean>(() => !!user || authLoading);
   const [isMockData, setIsMockData] = useState(false);
-  const isMockDataRef = useRef(isMockData);
-  useEffect(() => { isMockDataRef.current = isMockData; }, [isMockData]);
+  // The ref changes at once: an edit and the guest load read it before the next render.
+  const isMockDataRef = useRef(false);
+  const markDemo = useCallback((on: boolean) => {
+    isMockDataRef.current = on;
+    setIsMockData(on);
+  }, []);
 
   const [activePortfolioId, setActivePortfolioId] = useState<string>(PERSONAL_PORTFOLIO_ID);
   const [extraPortfolios, setExtraPortfolios] = useState<ExtraPortfolioMeta[]>([]);
@@ -525,7 +542,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     setLastSeenUserId(user?.id ?? null);
     dataRef.current = null;
     setData(null);
-    setIsMockData(false);
+    markDemo(false);
     setFilters(defaultFilters);
     setActivePortfolioId(PERSONAL_PORTFOLIO_ID);
     setExtraPortfolios([]);
@@ -628,7 +645,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   // the KeySessionContext pattern (KeySessionContext.tsx:151-161). Owning
   // the cleanup here means every sign-out path inherits it — UI surfaces
   // (ProfileMenu, RequireUnlock, SettingsPage delete-account) no longer
-  // need to remember to call clearData() before signOut().
+  // need to remember to clear anything before signOut().
   //
   // Fires on: signed-in → signed-out, account A → account B. Does NOT fire
   // on first mount or on identity-stable rerenders.
@@ -640,7 +657,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     if (previousUserId !== null && previousUserId !== currentUserId) {
       dataRef.current = null;
       setData(null);
-      setIsMockData(false);
+      markDemo(false);
       setFilters(defaultFilters);
       lastAttemptRef.current = null;
       pendingCloudSaveRef.current = null;
@@ -690,7 +707,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       // stale numbers on every login until they F5.
       dataRef.current = null;
       setData(null);
-      setIsMockData(false);
+      markDemo(false);
       setFilters(defaultFilters);
       setIsCloudLoading(true);
       // Also drop any guest-era plaintext caches that the modal/dashboard
@@ -706,7 +723,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       }
     }
     previousUserIdRef.current = currentUserId;
-  }, [user?.id]);
+  }, [user?.id, markDemo]);
 
   // Defence-in-depth for tab-close without explicit sign-out. JS gives no
   // guarantee here, but raises the bar against another user opening the
@@ -810,9 +827,9 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
 
   const applyLoadedData = useCallback((next: PortfolioData) => {
     commitData(next);
-    setIsMockData(false);
+    markDemo(false);
     setDefaultDateRange(next);
-  }, [commitData, setDefaultDateRange]);
+  }, [commitData, markDemo, setDefaultDateRange]);
 
   // Fetch and decode the personal snapshot, once this tab's queued writes to it
   // have landed, so an entry saved just before a switch shows; when the newest
@@ -1132,7 +1149,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     // portfolio's name with the previous one's numbers.
     activate(portfolioId);
     commitData(null);
-    setIsMockData(false);
+    markDemo(false);
     setFilters(defaultFilters);
     setSyncStatus('idle');
     lastAttemptRef.current = null;
@@ -1211,7 +1228,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     } finally {
       if (seq === loadSeqRef.current) setIsCloudLoading(false);
     }
-  }, [user, getDataKey, activate, commitData, loadPersonalData, adoptPortfolioKey, fetchUnderLiveKey, ensureSync, putExtraMeta, removeExtra, applyLoadedData, refreshExtras, buildAllParts, readPersonalForAll, resumeUnsavedSave]);
+  }, [user, getDataKey, activate, commitData, markDemo, loadPersonalData, adoptPortfolioKey, fetchUnderLiveKey, ensureSync, putExtraMeta, removeExtra, applyLoadedData, refreshExtras, buildAllParts, readPersonalForAll, resumeUnsavedSave]);
 
   // Sync callbacks can outlive the render they were made in.
   useEffect(() => { switchPortfolioRef.current = switchPortfolio; }, [switchPortfolio]);
@@ -1781,57 +1798,11 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     // opened the tab before getSession() returns. See H3 in
     // docs/logout-data-leak-remediation.md.
     if (authLoading) return;
-    try {
-      // if previous data was mock (ephemeral), clear it and don't reload
-      const wasMock = localStorage.getItem(MOCK_FLAG_KEY) === 'true';
-      if (wasMock) {
-        localStorage.removeItem(STORAGE_KEY);
-        localStorage.removeItem(MOCK_FLAG_KEY);
-        return;
-      }
-
-      const cached = localStorage.getItem(STORAGE_KEY);
-      if (cached) {
-        const parsed = JSON.parse(cached) as RawCloudPortfolio;
-
-        // Validate dates when loading from localStorage
-        const validFacts: FactRow[] = parsed.facts
-          .map((f, i): FactRow | null => {
-            const date = safeDateWithWarning(f.date, 'local-cache', i);
-            if (!date) return null;
-            return {
-              date,
-              idSource: String(f.idSource ?? ''),
-              sourceVl: Number(f.sourceVl ?? 0),
-              currency: coerceCurrency(f.currency),
-            };
-          })
-          .filter((f): f is FactRow => f !== null);
-
-        const skipped = parsed.facts.length - validFacts.length;
-        if (skipped > 0) {
-          console.debug(`[local-cache] Skipped ${skipped}/${parsed.facts.length} facts with invalid dates`);
-        }
-
-        const validData = nullIfEmpty({
-          ...parsed,
-          facts: validFacts,
-          goals: coerceGoals(parsed.goals),
-        });
-        if (validData) {
-          commitData(validData);
-          setIsMockData(false);
-          setDefaultDateRange(validData);
-        } else {
-          // Nothing usable left — clear stale cache
-          localStorage.removeItem(STORAGE_KEY);
-          localStorage.removeItem(MOCK_FLAG_KEY);
-        }
-      }
-    } catch (e) {
-      console.error('Failed to load cached data:', e);
-    }
-  }, [setDefaultDateRange, user, authLoading, commitData]);
+    // Opened straight on /demo, which got here first: the demo stays on screen.
+    if (isMockDataRef.current) return;
+    const own = readGuestData();
+    if (own) applyLoadedData(own);
+  }, [user, authLoading, applyLoadedData]);
 
   // ── Edits ───────────────────────────────────────────────────────────────
   //
@@ -1840,7 +1811,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   // someone else saved first. Otherwise it applies to what's on screen and
   // the personal path saves the result: guests to localStorage, signed-in
   // users to the cloud.
-  const mutate = useCallback((op: PortfolioOp, opts: { replacingDemo?: boolean } = {}): EditResult => {
+  const mutate = useCallback((op: PortfolioOp): EditResult => {
     const portfolioId = activePortfolioIdRef.current;
     const refused: EditResult = { data: dataRef.current, changed: false, refused: true };
     if (user && portfolioId !== PERSONAL_PORTFOLIO_ID) {
@@ -1855,6 +1826,19 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       if (result.changed) commitData(sync.doc.data);
       return result;
     }
+    // The demo stands in for the user's own portfolio. An entry or an import
+    // ends it and goes into that portfolio; any other edit is to the demo
+    // itself, so it shows but is stored nowhere.
+    const onDemo = isMockDataRef.current;
+    if (onDemo && op.type !== 'addEntries' && op.type !== 'replaceAll') {
+      const result = applyOp(dataRef.current, op);
+      if (result.rejection) toast.error(result.rejection);
+      if (result.changed) {
+        commitData(result.data);
+        toast.info("Changes to the demo aren't saved.", { id: 'demo-not-saved' });
+      }
+      return result;
+    }
     if (user && personalLoadFailedRef.current) {
       toast.error(PERSONAL_LOAD_FAILED_MESSAGE, { id: 'personal-load-failed' });
       return refused;
@@ -1865,18 +1849,17 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       return refused;
     }
 
-    // Demo data is replaced, not added to.
-    const result = applyOp(opts.replacingDemo ? null : dataRef.current, op);
+    // A signed-in user's demo only opens over an empty Personal.
+    const own = !onDemo ? dataRef.current : user ? null : readGuestData();
+    const result = applyOp(own, op);
     if (result.rejection) toast.error(result.rejection);
     if (!result.changed || !result.data) return result;
     commitData(result.data);
-    if (!user) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(result.data));
-      localStorage.setItem(MOCK_FLAG_KEY, 'false');
-    }
+    markDemo(false);
+    if (!user) localStorage.setItem(STORAGE_KEY, JSON.stringify(result.data));
     saveToCloud(result.data);
     return result;
-  }, [user, commitData, saveToCloud, refuseReadOnly]);
+  }, [user, commitData, markDemo, saveToCloud, refuseReadOnly]);
 
   const loadFile = useCallback(async (file: File) => {
     const portfolioId = activePortfolioIdRef.current;
@@ -1896,10 +1879,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       // Guests keep a local cache for offline-first reload; authed users go
       // cloud-only (encryption.md §8.6). mutate handles both.
       // Refused in a read-only portfolio (the toast says why).
-      // The demo may have opened since: it's replaced, its goals included.
-      const op: PortfolioOp = { type: 'replaceAll', data: parsed, keepGoals: true };
-      if (!mutate(op, { replacingDemo: isMockDataRef.current }).changed) return;
-      setIsMockData(false);
+      if (!mutate({ type: 'replaceAll', data: parsed, keepGoals: true }).changed) return;
       setDefaultDateRange(parsed);
       analytics.fileUploaded({ rowCount: parsed.facts.length, sourceCount: parsed.refSources.length });
       toast.success(`Imported ${parsed.facts.length} values from ${file.name}`);
@@ -1927,22 +1907,23 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     if (activePortfolioIdRef.current !== PERSONAL_PORTFOLIO_ID) return;
     const mock = generateMockData();
     commitData(mock);
-    setIsMockData(true);
+    markDemo(true);
     setDefaultDateRange(mock);
-    // flag as mock so localStorage cache is cleared on next visit
-    localStorage.setItem(MOCK_FLAG_KEY, 'true');
-    // Do NOT save mock data to STORAGE_KEY — it's ephemeral
+    // Never stored: STORAGE_KEY may hold the guest's own portfolio.
     // (No toast: the persistent DemoBanner already signals that demo data is loaded.)
-  }, [setDefaultDateRange, commitData]);
+  }, [setDefaultDateRange, commitData, markDemo]);
 
-  const clearData = useCallback(() => {
+  const leaveDemo = useCallback(() => {
     analytics.dataCleared();
-    commitData(null);
-    setIsMockData(false);
     setFilters(defaultFilters);
-    localStorage.removeItem(STORAGE_KEY);
-    localStorage.removeItem(MOCK_FLAG_KEY); // Clean up mock flag
-  }, [commitData]);
+    const own = user ? null : readGuestData();
+    if (own) {
+      applyLoadedData(own);
+    } else {
+      commitData(null);
+      markDemo(false);
+    }
+  }, [user, applyLoadedData, commitData, markDemo]);
 
   const addMeasurement = useCallback((
     entries: NewEntry[],
@@ -1960,13 +1941,12 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     todayMidnight.setHours(0, 0, 0, 0);
     if (date.getTime() > todayMidnight.getTime()) date.setTime(todayMidnight.getTime());
 
-    const result = mutate({ type: 'addEntries', date, entries: clean }, { replacingDemo: isMockData });
+    const result = mutate({ type: 'addEntries', date, entries: clean });
     if (!result.changed) return !result.refused;
-    if (isMockData) setIsMockData(false);
     if (result.data) setDefaultDateRange(result.data);
     analytics.measurementAdded({ count: clean.length });
     return true;
-  }, [isMockData, mutate, setDefaultDateRange]);
+  }, [mutate, setDefaultDateRange]);
 
   const updateRefSource = useCallback((
     idSource: string,
@@ -2035,6 +2015,10 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       const removed = (dataRef.current?.facts ?? []).filter(
         f => f.date.getTime() === dateKey && f.idSource.trim() === target,
       );
+      // Undo may only put them back where they came from: the same account's
+      // same portfolio, and never the demo's into the user's own.
+      const view = () => `${previousUserIdRef.current}/${activePortfolioIdRef.current}/${isMockDataRef.current}`;
+      const deletedFrom = view();
       const result = mutate({ type: 'deleteEntry', date, idSource });
       if (!result.changed) return;
       // Date range may have shrunk if we removed the only fact for the
@@ -2043,7 +2027,13 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       if (result.data) setDefaultDateRange(result.data);
       analytics.measurementDeleted();
       toast.success(`Entry from ${formatDate(date)} deleted`, {
-        action: { label: 'Undo', onClick: () => restoreFacts(removed) },
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            if (view() === deletedFrom) restoreFacts(removed);
+            else toast.error("The entry wasn't restored: another portfolio is open now.");
+          },
+        },
         duration: 6000,
       });
     },
@@ -2301,7 +2291,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     dateRange,
     loadFile,
     loadMockData,
-    clearData,
+    leaveDemo,
     addMeasurement,
     updateMeasurement,
     deleteMeasurement,

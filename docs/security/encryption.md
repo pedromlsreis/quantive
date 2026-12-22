@@ -484,7 +484,7 @@ The same path handles a snapshot whose `user_keys` row is missing (§8.3).
 
 ### 8.6 Sign-out and client-side data lifecycle
 
-Authenticated users' decrypted portfolio never touches localStorage. Cloud is the single source of truth post-decode (§9.2). Guests — unauthenticated visitors using the demo or local-only flow — keep a plaintext `portfolio-data` cache for offline-first ergonomics; the threat model accepts this because there's no account to leak across.
+Authenticated users' decrypted portfolio never touches localStorage. Cloud is the single source of truth post-decode (§9.2). Guests — unauthenticated visitors using the demo or local-only flow — keep a plaintext `portfolio-data` cache for offline-first ergonomics; the threat model accepts this because there's no account to leak across. The demo's figures are never written there, nor to the cloud: the demo only stands in for the user's own portfolio on screen.
 
 A single watcher in `PortfolioContext` enforces the boundary on every user-id transition (sign-out, account switch). Mirrors `KeySessionContext`'s KEK/DK zeroing pattern (§5.1) so cleanup is centralised rather than spread across every signOut caller:
 
@@ -499,7 +499,7 @@ Action:
     part, the shares, unsaved shares)
   - localStorage.removeItem:
       portfolio-data
-      portfolio-data-is-mock
+      portfolio-data-is-mock                  // written by older versions only
       add-measurement-draft
       portfolio-custom-milestones
       recovery-offered:<previousUserId>
