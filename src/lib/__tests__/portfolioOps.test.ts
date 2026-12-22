@@ -47,6 +47,15 @@ describe('applyOp', () => {
     expect(applyOp(null, { type: 'replaceAll', data, keepGoals: true }).data?.goals).toEqual([]);
   });
 
+  // Value: protects=a correction to a day an old import brought in counts, instead of sitting beside the imported value, which charts then prefer;
+  // fails_when=a day's entries are matched by their exact time: imports were stored at UTC midnight, entries at local midnight;
+  // why_new=the replacement test above stores its day at local midnight; seam=none; no_claim=new imports (dataProcessor.parsing.test.ts)
+  it('replaces a day stored at another time of the same day', () => {
+    const stored = { ...base(), facts: base().facts.map((f) => ({ ...f, date: new Date(2026, 8, 1, 2) })) };
+    const r = applyOp(stored, { type: 'addEntries', date: day(1), entries: [{ name: 'Savings', value: 1200, currency: 'EUR' }] });
+    expect(values(r.data)).toEqual(['1:Savings=1200']);
+  });
+
   it('starts a portfolio from nothing', () => {
     const r = applyOp(null, { type: 'addEntries', date: day(3), entries: [{ name: 'Savings', value: 10, currency: 'EUR' }] });
     expect(r.data).toMatchObject({ refSources: [{ idSource: 'Savings' }], goals: [] });
@@ -158,21 +167,6 @@ describe('replayOps', () => {
     expect(r.data?.goals[0].name).toBe('Flat');
   });
 
-  // Value: protects=no false "wasn't kept" message for an edit that did land, when its save's answer was lost and the entry was renamed or removed in the same batch;
-  // fails_when=the replay looks for the entry under the name and day it had before those later edits;
-  // why_new=the replays above and the twice-applied ops cover one edit at a time; seam=none; no_claim=when a save's answer is lost (portfolioSync tests)
-  it.each([
-    ['renamed', { type: 'renameSource', from: 'Savings', to: 'Emergency fund' }],
-    ['deleted', { type: 'deleteEntry', date: day(1), idSource: 'Savings' }],
-    ['replaced with its day', { type: 'addEntries', date: day(1), entries: [{ name: 'Cash', value: 5, currency: 'EUR' }] }],
-  ] as [string, PortfolioOp][])('says nothing of a landed edit whose entry was then %s', (_what, then) => {
-    const mine: PortfolioOp[] = [{ type: 'updateEntry', date: day(1), idSource: 'Savings', patch: { sourceVl: 1050 } }, then];
-    const landed = mine.reduce<PortfolioData | null>((data, op) => applyOp(data, op).data, base());
-    const r = replayOps(landed, mine);
-    expect(r.dropped).toEqual([]);
-    expect(values(r.data)).toEqual(values(landed));
-  });
-
   it('still reports an edit to an entry someone else removed, whatever came after it', () => {
     const theirs = applyOp(base(), { type: 'deleteEntry', date: day(1), idSource: 'Savings' }).data;
     const r = replayOps(theirs, [
@@ -180,6 +174,28 @@ describe('replayOps', () => {
       { type: 'renameSource', from: 'Savings', to: 'Emergency fund' },
     ]);
     expect(r.dropped).toEqual([expect.stringMatching(/no longer there/)]);
+  });
+
+  // Value: protects=a partner's value under a name you were about to rename to is never replaced by yours;
+  // fails_when=a replayed edit follows its later rename although the source still has its old name;
+  // why_new=nobody has the new name in the test above; seam=none; no_claim=none
+  it("leaves a partner's entry alone when the rename has not happened", () => {
+    const theirs = applyOp(base(), { type: 'addEntries', date: day(1), entries: [{ name: 'Cash', value: 900, currency: 'EUR' }] }).data;
+    const r = replayOps(theirs, [
+      { type: 'updateEntry', date: day(1), idSource: 'Savings', patch: { sourceVl: 2 } },
+      { type: 'renameSource', from: 'Savings', to: 'Cash' },
+    ]);
+    expect(values(r.data)).toEqual(['1:Cash=900']);
+    expect(r.dropped).toEqual([expect.stringMatching(/no longer there/), expect.stringMatching(/already exists/)]);
+  });
+
+  // Value: protects=a change to a source someone else renamed is reported instead of vanishing;
+  // fails_when=updating a source that isn't there counts as nothing to change;
+  // why_new=the tests above report entries, goals and renames only; seam=none; no_claim=none
+  it('reports a change to a source someone else renamed', () => {
+    const theirs = applyOp(base(), { type: 'renameSource', from: 'Savings', to: 'Emergency fund' }).data;
+    const r = replayOps(theirs, [{ type: 'updateSource', idSource: 'Savings', patch: { isPaused: true } }]);
+    expect(r).toMatchObject({ data: theirs, kept: [], dropped: [expect.stringMatching(/source.*no longer there/)] });
   });
 
   it('drops a replace-everything op rather than wiping the other edits', () => {

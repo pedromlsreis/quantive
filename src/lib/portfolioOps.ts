@@ -5,10 +5,10 @@
  * (a partner, or another device), the unsaved ops are applied again on top
  * of the stored version (portfolioSync.ts).
  *
- * Applying an op again must be safe: a save can land on the server while
- * its response is lost, and the retry then replays ops the stored version
- * already contains. Each op is written so that a second application changes
- * nothing.
+ * Applying an op again must be safe: a save can land on the server while its
+ * response is lost, and if someone else saves before the retry, ops the stored
+ * version already contains are replayed. Each op is written so that a second
+ * application changes nothing.
  *
  * Why ops rather than merging two versions: facts have no ids, an entry
  * replaces its whole day, and renaming a source rewrites every fact that
@@ -16,6 +16,7 @@
  */
 
 import type { CurrencyCode } from '@/lib/currencies';
+import { toIsoDate } from '@/lib/fxConvert';
 import type { FactRow, Goal, PortfolioData } from '@/lib/types';
 
 export interface NewEntry {
@@ -57,6 +58,7 @@ const EMPTY: PortfolioData = { facts: [], refSources: [], goals: [] };
 // Also shown when a replay finds that someone else removed what an unsaved edit changed.
 const ENTRY_GONE = "The entry you changed is no longer there, so the change wasn't kept.";
 const GOAL_GONE = "The goal you changed is no longer there, so the change wasn't kept.";
+const SOURCE_GONE = "The source you changed is no longer there, so the change wasn't kept.";
 
 const factKey = (f: FactRow) => `${f.date.getTime()}::${f.idSource.trim()}`;
 
@@ -70,7 +72,10 @@ export function applyOp(data: PortfolioData | null, op: PortfolioOp): OpResult {
       if (op.entries.length === 0) return unchanged(data);
       const base = data ?? EMPTY;
       const day = op.date.getTime();
-      const sameDay = base.facts.filter((f) => f.date.getTime() === day);
+      // By calendar day: older imports were stored at UTC midnight, not local.
+      const isoDay = toIsoDate(op.date);
+      const isSameDay = (f: FactRow) => toIsoDate(f.date) === isoDay;
+      const sameDay = base.facts.filter(isSameDay);
       const identical =
         data !== null &&
         sameDay.length === op.entries.length &&
@@ -78,7 +83,7 @@ export function applyOp(data: PortfolioData | null, op: PortfolioOp): OpResult {
         op.entries.every((e) => base.refSources.some((s) => s.idSource === e.name));
       if (identical) return unchanged(data);
       const facts: FactRow[] = [
-        ...base.facts.filter((f) => f.date.getTime() !== day),
+        ...base.facts.filter((f) => !isSameDay(f)),
         ...op.entries.map((e) => ({ date: new Date(day), idSource: e.name, sourceVl: e.value, currency: e.currency })),
       ];
       const known = new Set(base.refSources.map((s) => s.idSource));
@@ -130,8 +135,8 @@ export function applyOp(data: PortfolioData | null, op: PortfolioOp): OpResult {
     }
 
     case 'updateSource': {
-      if (!data) return unchanged(data);
       const target = op.idSource.trim();
+      if (!data?.refSources.some((rs) => rs.idSource.trim() === target)) return unchanged(data, SOURCE_GONE);
       const { patch } = op;
       let changed = false;
       const refSources = data.refSources.map((rs) => {
@@ -240,20 +245,6 @@ export const REPLACE_DROPPED =
   'The portfolio changed while you were replacing its entries, so they were left as they are. Try again.';
 
 /**
- * The name an edited entry goes by after the ops that followed the edit, or
- * null when one of them removed it.
- */
-function nameAfter({ date, idSource }: { date: Date; idSource: string }, later: readonly PortfolioOp[]): string | null {
-  let name = idSource.trim();
-  for (const op of later) {
-    if (op.type === 'renameSource' && op.from.trim() === name) name = op.to.trim();
-    if (op.type === 'addEntries' && op.date.getTime() === date.getTime()) return null;
-    if (op.type === 'deleteEntry' && op.date.getTime() === date.getTime() && op.idSource.trim() === name) return null;
-  }
-  return name;
-}
-
-/**
  * Applies unsaved ops on top of a newer stored version. Ops that now clash
  * (a rename onto a name someone else took) or whose entry or goal someone else
  * removed are dropped with a message. A
@@ -264,21 +255,12 @@ export function replayOps(data: PortfolioData | null, ops: readonly PortfolioOp[
   let current = data;
   const kept: PortfolioOp[] = [];
   const dropped: string[] = [];
-  for (const [i, pending] of ops.entries()) {
-    let op = pending;
+  for (const op of ops) {
     if (op.type === 'replaceAll') {
       dropped.push(REPLACE_DROPPED);
       continue;
     }
-    let result = applyOp(current, op);
-    if (result.rejection && op.type === 'updateEntry') {
-      // The stored version may already hold the ops after this one, so look for
-      // the entry where they left it before calling it gone.
-      const idSource = nameAfter(op, ops.slice(i + 1));
-      if (idSource === null) continue;
-      op = { ...op, idSource };
-      result = applyOp(current, op);
-    }
+    const result = applyOp(current, op);
     if (result.rejection) {
       dropped.push(result.rejection);
       continue;

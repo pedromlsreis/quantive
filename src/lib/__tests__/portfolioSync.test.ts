@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_CONFLICTS, PortfolioSync, type PortfolioSyncDeps, type SyncDoc } from '../portfolioSync';
 import type { ExtraPortfolioMeta, SaveOutcome } from '../portfolios';
+import type { PortfolioOp } from '../portfolioOps';
 import type { PortfolioData } from '../types';
 
 const meta: ExtraPortfolioMeta = { id: 'p1', name: 'Joint', ownerId: 'u1', revision: 1, keyEpoch: 1, rotationDue: false };
@@ -160,6 +161,64 @@ describe('PortfolioSync', () => {
     expect(await sync.flush()).toBe('error');
     expect(save).toHaveBeenCalledTimes(1);
     expect(d.onError).not.toHaveBeenCalled();
+  });
+
+  // Value: protects=a save that landed although its answer was lost isn't applied again, which can store an entry twice or undo the edit;
+  // fails_when=the conflict it causes is taken for someone else's save, and its edits are replayed on top of themselves;
+  // why_new=the failed saves above never reach the server; seam=fake server that stores, then drops the answer; no_claim=a partner who saved before the retry (then the edits are replayed)
+  describe('when a save lands but its answer is lost', () => {
+    const update: PortfolioOp = { type: 'updateEntry', date: day(1), idSource: 'Savings', patch: { sourceVl: 150 } };
+    const enter: PortfolioOp = { type: 'addEntries', date: day(1), entries: [{ name: 'Savings', value: 150, currency: 'EUR' }] };
+    const remove: PortfolioOp = { type: 'deleteEntry', date: day(1), idSource: 'Savings' };
+    const undo: PortfolioOp = { type: 'restoreEntries', facts: data([1, 'Savings', 100]).facts };
+    const rename: PortfolioOp = { type: 'renameSource', from: 'Savings', to: 'Fund' };
+
+    /** Edits queued behind a first save, so they go out as one; that save lands, but the next `times` answers are lost. */
+    function losing(times: number, ops: PortfolioOp[]) {
+      const srv = server({ meta, data: data([1, 'Savings', 100]) });
+      let left = times;
+      const save = vi.fn(async (m: ExtraPortfolioMeta, d: PortfolioData | null) => {
+        const outcome = await srv.save(m, d);
+        if (srv.saves.length > 1 && left-- > 0) throw new TypeError('Failed to fetch');
+        return outcome;
+      });
+      const d = deps({ save, fetch: async () => srv.stored.doc });
+      const sync = new PortfolioSync(srv.stored.doc, d);
+      sync.rename('Ours');
+      ops.forEach((op) => sync.apply(op));
+      return { srv, d, sync };
+    }
+
+    it.each([
+      ['an edit and a rename', [update, rename], ['1:Fund=150']],
+      ['an entry and a rename', [enter, rename], ['1:Fund=150']],
+      ['a delete, its undo and a rename', [remove, undo, rename], ['1:Fund=100']],
+    ])('stores %s once', async (_what, ops, stored) => {
+      const { srv, d, sync } = losing(1, ops);
+      expect(await sync.flush()).toBe('synced');
+      expect(values(srv.stored.doc.data)).toEqual(stored);
+      expect(values(sync.doc.data)).toEqual(stored);
+      expect(srv.stored.doc.meta).toMatchObject({ name: 'Ours', revision: 3 });
+      expect(d.onDropped).not.toHaveBeenCalled();
+      expect(sync.settled).toBe(true);
+    });
+
+    it('keeps an edit made after it, once the connection is back', async () => {
+      const { srv, d, sync } = losing(2, [enter, rename]);
+      expect(await sync.flush()).toBe('error');
+      sync.apply({ type: 'addEntries', date: day(2), entries: [{ name: 'Fund', value: 160, currency: 'EUR' }] });
+      expect(await sync.flush()).toBe('synced');
+      expect(values(srv.stored.doc.data)).toEqual(['1:Fund=150', '2:Fund=160']);
+      expect(d.onDropped).not.toHaveBeenCalled();
+    });
+
+    it('is recognised on a refetch too', async () => {
+      const { srv, sync } = losing(2, [enter, rename]);
+      expect(await sync.flush()).toBe('error');
+      expect(sync.adopt(srv.stored.doc)).toBe(true);
+      expect(values(sync.doc.data)).toEqual(['1:Fund=150']);
+      expect(sync.settled).toBe(true);
+    });
   });
 
   it('gives up after repeated conflicts', async () => {

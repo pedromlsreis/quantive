@@ -6,8 +6,9 @@
  * (`pending`, as ops). What the user sees is base plus pending. One write
  * runs at a time, each a compare-and-swap on the base's revision:
  *   - ok: the written content becomes the base and those ops are done;
- *   - conflict: someone else saved first. Fetch their version, replay the
- *     pending ops on top (portfolioOps.replayOps), and write again;
+ *   - conflict: someone else saved first, or an earlier write landed and its
+ *     answer was lost. Fetch the stored version, replay the pending ops it
+ *     doesn't have yet on top (portfolioOps.replayOps), and write again;
  *   - forbidden: access is gone. Pending ops are discarded.
  *
  * A key rotation is a write too, so it queues behind any save in flight
@@ -59,6 +60,15 @@ type SyncOp = PortfolioOp | RenameOp;
 
 const isRename = (op: SyncOp): op is RenameOp => op.type === 'renamePortfolio';
 
+/** A version's name and content as text, whatever order its fields are in. */
+function contentText({ meta, data }: SyncDoc): string {
+  return JSON.stringify({ facts: [], refSources: [], goals: [], ...data, name: meta.name }, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value,
+  );
+}
+
 /** Writes that lose the compare-and-swap this many times in a row give up until the next edit or retry. */
 export const MAX_CONFLICTS = 5;
 const RETRY_DELAY_MS = 2000;
@@ -67,6 +77,8 @@ export class PortfolioSync {
   private base: SyncDoc;
   private view: SyncDoc;
   private pending: SyncOp[] = [];
+  /** Writes sent on top of `base`, with how many pending ops each held. One that got no answer may still have landed. */
+  private sent: Array<{ doc: SyncDoc; count: number }> = [];
   private rotationWanted = false;
   private running: Promise<FlushResult> | null = null;
   private disposed = false;
@@ -156,6 +168,7 @@ export class PortfolioSync {
       const target = this.view;
       const rotating = this.rotationWanted;
       const meta = { ...this.base.meta, name: target.meta.name };
+      this.sent.push({ doc: target, count });
 
       let outcome: SaveOutcome | RotateOutcome;
       try {
@@ -176,6 +189,7 @@ export class PortfolioSync {
           rotationDue: rotating ? false : meta.rotationDue,
         };
         this.base = { meta: saved, data: target.data };
+        this.sent = [];
         this.pending = this.pending.slice(count);
         if (rotating) this.rotationWanted = false;
         this.view = { meta: { ...saved, name: this.view.meta.name }, data: this.view.data };
@@ -217,8 +231,14 @@ export class PortfolioSync {
 
   private rebase(latest: SyncDoc): void {
     this.base = latest;
-    const replay = replayOps(latest.data, this.pending.filter((op): op is PortfolioOp => !isRename(op)));
-    const renames = this.pending.filter(isRename);
+    // Stored exactly as sent: that write landed, so its ops are done. Replaying
+    // them could store an entry twice (a delete, its undo and a rename, say).
+    const stored = contentText(latest);
+    const landed = this.sent.find(({ doc }) => contentText(doc) === stored);
+    this.sent = [];
+    const unsaved = landed ? this.pending.slice(landed.count) : this.pending;
+    const replay = replayOps(latest.data, unsaved.filter((op): op is PortfolioOp => !isRename(op)));
+    const renames = unsaved.filter(isRename);
     const name = renames.length > 0 ? renames[renames.length - 1].name : latest.meta.name;
     this.pending = [...replay.kept, ...renames];
     this.view = { meta: { ...latest.meta, name }, data: replay.data };
