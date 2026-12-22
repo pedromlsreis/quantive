@@ -1737,9 +1737,9 @@ describe('A spreadsheet import that outlives its portfolio', () => {
   });
 
   // Value: protects=a guest's import never reaches the account signed in to meanwhile, on screen or as plaintext in localStorage;
-  // fails_when=the import runs with the guest's write path after the sign-in: the portfolio id is 'personal' on both sides;
+  // fails_when=the import runs with the guest's write path after the sign-in: the portfolio id is 'personal' on both sides. After a sign-out too, so is the missing user, and it would land in the next guest's portfolio;
   // why_new=the test above stays in one account; seam=none; no_claim=how long parsing takes (the file read is held open; unit only)
-  it('imports nothing when a guest signed in meanwhile', async () => {
+  it.each([['signed in', false], ['signed in and out again', true]])('imports nothing when a guest %s meanwhile', async (_what, signedOut) => {
     const account = authState.user;
     authState.user = null;
     const { result, rerender } = await openPersonal();
@@ -1753,8 +1753,13 @@ describe('A spreadsheet import that outlives its portfolio', () => {
     authState.user = account;
     rerender();
     await waitFor(() => expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([100]));
+    if (signedOut) {
+      authState.user = null;
+      rerender();
+      await waitFor(() => expect(result.current.data).toBeNull());
+    }
     await act(async () => { slowFile.resolve(); await importing; });
-    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([100]);
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual(signedOut ? undefined : [100]);
     expect(localStorage.getItem('portfolio-data')).toBeNull();
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/nothing was imported/));

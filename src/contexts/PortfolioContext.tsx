@@ -1871,9 +1871,15 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     return result;
   }, [user, commitData, markDemo, saveToCloud, refuseReadOnly]);
 
+  // The open portfolio and whose session it is, for work that finishes later.
+  // The counter tells a guest from the next one after a sign-in and sign-out.
+  const currentView = useCallback(
+    () => `${accountSeqRef.current}/${previousUserIdRef.current}/${activePortfolioIdRef.current}`,
+    [],
+  );
+
   const loadFile = useCallback(async (file: File) => {
-    const portfolioId = activePortfolioIdRef.current;
-    const userId = previousUserIdRef.current;
+    const pickedFor = currentView();
     setIsLoading(true);
     try {
       const buffer = await file.arrayBuffer();
@@ -1882,7 +1888,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       const parsed = await parsePortfolioExcel(buffer);
       // An import replaces the open portfolio, so it must still be the one,
       // and the account, that the file was picked for.
-      if (activePortfolioIdRef.current !== portfolioId || previousUserIdRef.current !== userId) {
+      if (currentView() !== pickedFor) {
         toast.error(`Another portfolio was opened while ${file.name} was being read, so nothing was imported.`);
         return;
       }
@@ -1910,7 +1916,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [mutate, setDefaultDateRange]);
+  }, [currentView, mutate, setDefaultDateRange]);
 
   const loadMockData = useCallback(() => {
     // Demo data replaces what's on screen; an extra portfolio's entries are real.
@@ -2027,8 +2033,8 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       );
       // Undo may only put them back where they came from: the same account's
       // same portfolio, and never the demo's into the user's own.
-      const view = () => `${previousUserIdRef.current}/${activePortfolioIdRef.current}/${isMockDataRef.current}`;
-      const deletedFrom = view();
+      const deletedFrom = currentView();
+      const fromDemo = isMockDataRef.current;
       const result = mutate({ type: 'deleteEntry', date, idSource });
       if (!result.changed) return;
       // Date range may have shrunk if we removed the only fact for the
@@ -2040,14 +2046,14 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
         action: {
           label: 'Undo',
           onClick: () => {
-            if (view() === deletedFrom) restoreFacts(removed);
+            if (currentView() === deletedFrom && isMockDataRef.current === fromDemo) restoreFacts(removed);
             else toast.error("The entry wasn't restored: another portfolio is open now.");
           },
         },
         duration: 6000,
       });
     },
-    [mutate, setDefaultDateRange, restoreFacts],
+    [currentView, mutate, setDefaultDateRange, restoreFacts],
   );
 
   // ── Goals ───────────────────────────────────────────────────────────────
