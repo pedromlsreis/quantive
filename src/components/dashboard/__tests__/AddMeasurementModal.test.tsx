@@ -668,3 +668,38 @@ describe('AddMeasurementModal — unique source name', () => {
     expect(screen.getByRole('button', { name: /^add source$/i })).toBeEnabled();
   });
 });
+
+describe('AddMeasurementModal — a source without entries', () => {
+  // Cash outlived its entries (the last one was deleted); Savings, when present, has one.
+  const cash = { idSource: 'Cash', volatType: 'Non-volatile', transferableInDays: true, category: 'Bank' };
+  const cashOnly = { data: { facts: [], refSources: [cash], goals: [] } };
+  const withSavings = () => {
+    const seed = singleSourceSeed('Savings');
+    return { ...seed, data: { ...seed.data, refSources: [...seed.data.refSources, cash] } };
+  };
+
+  // Value: protects=a source whose entries were all deleted can take its next one;
+  // fails_when=rows are built from entries alone, so the source is missing while its name still counts as taken;
+  // why_new=every other seed's sources have entries; seam=none; no_claim=what the context keeps after a delete (PortfolioContext mocked; component only)
+  it('takes a new value under its own name and settings', () => {
+    const { addMeasurement } = setup(true, cashOnly);
+    fireEvent.change(screen.getByLabelText('Value for Cash'), { target: { value: '250' } });
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'Cash', value: 250, currency: 'EUR', volatType: 'Non-volatile', isLiquid: true, category: 'Bank' }),
+    ]);
+  });
+
+  // Value: protects=an untouched source without entries is not saved as zero and doesn't count as an edit;
+  // fails_when=its empty row is saved, or closing the untouched composer asks to discard changes;
+  // why_new=the discard tests' rows all carry a value; seam=none; no_claim=none beyond protects (component only)
+  it('is left out of the save, and of the discard prompt, while its value is blank', () => {
+    const { addMeasurement, onOpenChange } = setup(true, { ...withSavings(), authed: true });
+    expect(screen.getByLabelText('Value for Cash')).toHaveValue('');
+    expect(screen.getByText(/1 source pre-filled/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    fireEvent.click(screen.getByRole('button', { name: /save entry/i }));
+    expect(addMeasurement).toHaveBeenCalledWith([expect.objectContaining({ name: 'Savings', value: 5000 })]);
+  });
+});

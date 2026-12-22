@@ -281,13 +281,14 @@ interface PortfolioContextType {
    * exists the call is a silent no-op. If multiple facts share the key
    * (legacy duplicates from spreadsheet imports), all matches are updated
    * to the same patched values — they were already indistinguishable.
-   * Re-encrypts and syncs through the existing cloud-save path.
+   * Re-encrypts and syncs through the existing cloud-save path. False when
+   * the portfolio refused the change (a toast says why).
    */
   updateMeasurement: (
     date: Date,
     idSource: string,
     patch: { sourceVl?: number; currency?: CurrencyCode },
-  ) => void;
+  ) => boolean;
   /**
    * Hard-delete every fact matching the (date, idSource) composite key.
    * Idempotent. Re-encrypts and syncs. Does not touch refSources — a source
@@ -629,6 +630,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   //
   // Fires on: signed-in → signed-out, account A → account B. Does NOT fire
   // on first mount or on identity-stable rerenders.
+  // Outside the effect, previousUserIdRef reads as the account signed in now.
   const previousUserIdRef = useRef<string | null>(null);
   useEffect(() => {
     const currentUserId = user?.id ?? null;
@@ -1466,7 +1468,7 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
       }
       adoptStoredShares(shares, seq);
       // An unsaved personal copy is what Personal shows, so the view keeps counting it.
-      allPersonalRef.current = unsavedPersonalRef.current ?? (base.facts.length > 0 ? base : null);
+      allPersonalRef.current = unsavedPersonalRef.current ?? nullIfEmpty(base);
       refreshAll();
       if (onScreen()) {
         setSyncStatus('synced');
@@ -1875,12 +1877,20 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   }, [user, commitData, saveToCloud, refuseReadOnly]);
 
   const loadFile = useCallback(async (file: File) => {
+    const portfolioId = activePortfolioIdRef.current;
+    const userId = previousUserIdRef.current;
     setIsLoading(true);
     try {
       const buffer = await file.arrayBuffer();
       // exceljs (~700 KB) is heavy — load it only when a user actually drops a spreadsheet.
       const { parsePortfolioExcel } = await import('@/lib/dataProcessor');
       const parsed = await parsePortfolioExcel(buffer);
+      // An import replaces the open portfolio, so it must still be the one,
+      // and the account, that the file was picked for.
+      if (activePortfolioIdRef.current !== portfolioId || previousUserIdRef.current !== userId) {
+        toast.error(`Another portfolio was opened while ${file.name} was being read, so nothing was imported.`);
+        return;
+      }
       // A spreadsheet carries no goals, so the ones already set stay.
       const imported = { ...parsed, goals: dataRef.current?.goals ?? [] };
       // Guests keep a local cache for offline-first reload; authed users go
@@ -1993,8 +2003,10 @@ export function PortfolioProvider({ children }: { children: React.ReactNode }) {
   // the duplicates were already indistinguishable to every other consumer.
 
   const updateMeasurement = useCallback(
-    (date: Date, idSource: string, patch: { sourceVl?: number; currency?: CurrencyCode }) => {
-      if (mutate({ type: 'updateEntry', date, idSource, patch }).changed) analytics.measurementEdited();
+    (date: Date, idSource: string, patch: { sourceVl?: number; currency?: CurrencyCode }): boolean => {
+      const result = mutate({ type: 'updateEntry', date, idSource, patch });
+      if (result.changed) analytics.measurementEdited();
+      return !result.refused;
     },
     [mutate],
   );

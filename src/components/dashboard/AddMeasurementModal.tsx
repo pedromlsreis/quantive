@@ -34,7 +34,8 @@ interface NewSource {
 
 interface ExistingSourceMeta {
   idSource: string;
-  lastValue: number;
+  /** Null while the source has no entries, such as after its last one was deleted. */
+  lastValue: number | null;
   lastCurrency: CurrencyCode;
   volatType: string;
   category: string;
@@ -148,7 +149,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
   }, [data]);
 
   const existingSources: ExistingSourceMeta[] = useMemo(() => {
-    if (!data || data.facts.length === 0) return [];
+    if (!data) return [];
     const liquidMap = new Map<string, boolean>();
     const volatMap = new Map<string, string>();
     const categoryMap = new Map<string, string>();
@@ -164,22 +165,29 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const arr = byId.get(key);
       if (arr) arr.push(fact); else byId.set(key, [fact]);
     }
-    const result: ExistingSourceMeta[] = [];
-    for (const [id, rows] of byId.entries()) {
+    const settings = (id: string) => ({
+      idSource: id,
+      volatType: volatMap.get(id) ?? '',
+      category: categoryMap.get(id) ?? '',
+      isLiquid: liquidMap.get(id) ?? false,
+    });
+    const withEntries = [...byId].map(([id, rows]) => {
       const sorted = [...rows].sort((a, b) => a.date.getTime() - b.date.getTime());
       const latest = sorted[sorted.length - 1];
-      result.push({
-        idSource: id,
+      return {
+        ...settings(id),
         lastValue: latest.sourceVl,
         lastCurrency: latest.currency,
-        volatType: volatMap.get(id) ?? '',
-        category: categoryMap.get(id) ?? '',
-        isLiquid: liquidMap.get(id) ?? false,
         history: sorted.slice(-12).map((r) => r.sourceVl),
-      });
-    }
-    return result.sort((a, b) => b.lastValue - a.lastValue);
-  }, [data, pausedSourceIds]);
+      };
+    });
+    // Blank rows, last: their names count as taken, so the new-source form
+    // can't give them a value.
+    const withoutEntries = [...volatMap.keys()]
+      .filter((id) => !byId.has(id) && !pausedSourceIds.has(id))
+      .map((id) => ({ ...settings(id), lastValue: null, lastCurrency: displayCurrency.code, history: [] }));
+    return [...withEntries.sort((a, b) => b.lastValue - a.lastValue), ...withoutEntries];
+  }, [data, pausedSourceIds, displayCurrency.code]);
 
   // Each snapshot is a full restatement, so paused sources are restated
   // invisibly at their last value on save; omitting them would drop their
@@ -224,6 +232,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const carried: Record<string, string> = {};
       const base: Record<string, number> = {};
       for (const s of existingSources) {
+        if (s.lastValue === null) continue;
         // Written in the user's number locale, whatever the source's currency.
         carried[s.idSource] = toEditable(s.lastValue, locale);
         base[s.idSource] = s.lastValue;
@@ -270,7 +279,8 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
   );
 
   // A row has changed when its value left the carried baseline, its currency
-  // switched, it was cleared, or it is new. Carried rows still save.
+  // switched, it was cleared, or it is new. Carried rows still save. A row
+  // that started blank changes once something is typed.
   const hasCarryForward = Object.keys(baseline).length > 0;
   const changedKeys = useMemo(() => {
     const s = new Set<string>();
@@ -280,6 +290,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const overrode = ccyOverrides[key] != null && ccyOverrides[key] !== r.meta.lastCurrency;
       const v = parseEntry(entries[key]);
       const base = baseline[key];
+      if (base == null && !entries[key] && !overrode) continue;
       if (overrode || v == null || base == null || Math.abs(v - base) > 0.005) s.add(key);
     }
     return s;
@@ -294,7 +305,7 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
       const v = parseEntry(entries[rowKey(r)]);
       if (v == null) continue;
       const sourceCcy = rowSourceCcy(r);
-      const last = r.kind === 'existing' ? r.meta.lastValue : 0;
+      const last = r.kind === 'existing' ? r.meta.lastValue ?? 0 : 0;
       const typedInNative = convertAt(v, ccyFor(r), sourceCcy, today);
       const deltaInNative = (Number.isFinite(typedInNative) ? typedInNative : 0) - last;
       const deltaInDisplay = convertAt(deltaInNative, sourceCcy, displayCurrency.code, today);
@@ -485,10 +496,11 @@ export function AddMeasurementModal({ open, onOpenChange }: { open: boolean; onO
 
   if (!open) return null;
 
+  const prefilled = existingSources.filter((s) => s.lastValue !== null).length;
   const sub = latestSnapshot
     ? `Last entry ${formatDate(latestSnapshot.date)}, ${ago(latestSnapshot.date, today)}.${
-        existingSources.length > 0
-          ? ` ${existingSources.length} ${existingSources.length === 1 ? 'source' : 'sources'} pre-filled; change what moved.`
+        prefilled > 0
+          ? ` ${prefilled} ${prefilled === 1 ? 'source' : 'sources'} pre-filled; change what moved.`
           : ''}`
     : "Your first entry. Add each account with today's balance.";
   const deltaTone = f.tone(totalDelta);
@@ -701,7 +713,7 @@ function SourceEntryRow({
   const isNew = row.kind === 'new';
   const name = row.kind === 'existing' ? row.meta.idSource : row.source.name;
   const subMeta = row.kind === 'existing' ? row.meta.category : row.source.category;
-  const lastValue = row.kind === 'existing' ? row.meta.lastValue : 0;
+  const lastValue = row.kind === 'existing' ? row.meta.lastValue ?? 0 : 0;
   const history = row.kind === 'existing' ? row.meta.history : [];
   const deltaId = `delta-${rowId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const sourceCtx: FmtCtx = { currency: sourceCcy, locale };
@@ -755,7 +767,7 @@ function SourceEntryRow({
         {spark.length > 1 && <Sparkline values={spark} tone={sparkTone} />}
       </div>
       <div className="q-src-row-last">
-        {row.kind === 'existing' ? money(lastValue, sourceCtx) : ''}
+        {row.kind === 'existing' && row.meta.lastValue !== null ? money(lastValue, sourceCtx) : ''}
       </div>
       <label className="q-src-row-input">
         <span className="q-src-row-ccy-wrap">

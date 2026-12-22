@@ -1681,6 +1681,69 @@ describe('Personal with a goal but no entries', () => {
   });
 });
 
+describe('Personal with a source but no entries, in All portfolios', () => {
+  // Value: protects=a share save leaves Personal's part of the view as it was read, its sources included;
+  // fails_when=the share save counts a Personal without entries as empty while the read before it doesn't;
+  // why_new=the share tests' Personal always has entries; seam=none; no_claim=how the view lists such a source (unit only)
+  it('keeps counting the source after a share changes', async () => {
+    db.personal = { facts: [], refSources: [{ idSource: 'Cash', volatType: 'Non-volatile', transferableInDays: true }], goals: [] };
+    const { result } = await openAll();
+    const personalSources = () => result.current.portfolioParts.find((p) => p.id === 'personal')?.data?.refSources.map((s) => s.idSource);
+    expect(personalSources()).toEqual(['Cash']);
+    await act(async () => { await result.current.setPortfolioShare('p1', 50); });
+    await waitFor(() => expect(upsertEncryptedSnapshot).toHaveBeenCalledTimes(1));
+    expect(personalSources()).toEqual(['Cash']);
+  });
+});
+
+describe('A spreadsheet import that outlives its portfolio', () => {
+  // Value: protects=an import lands only in the portfolio it was started in;
+  // fails_when=loadFile writes to whichever portfolio is open once the file is read, replacing that one's entries;
+  // why_new=the import tests above stay in one portfolio; seam=none; no_claim=how long parsing takes (the file read is held open; unit only)
+  it('imports nothing when another portfolio was opened meanwhile', async () => {
+    const { result } = await openPersonal();
+    await act(async () => { await result.current.switchPortfolio('p1'); });
+    const buffer = await buildPortfolioWorkbook({
+      facts: [{ date: new Date(2026, 1, 1), idSource: 'Imported', sourceVl: 70, currency: 'EUR' }], refSources: [], goals: [],
+    });
+    const slowFile = deferred();
+    const file = { name: 'balances.xlsx', arrayBuffer: async () => { await slowFile.promise; return buffer; } } as unknown as File;
+    let importing!: Promise<void>;
+    act(() => { importing = result.current.loadFile(file); });
+    await act(async () => { await result.current.switchPortfolio('personal'); });
+    await act(async () => { slowFile.resolve(); await importing; });
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([100]);
+    expect(upsertEncryptedSnapshot).not.toHaveBeenCalled();
+    expect(savePortfolio).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/nothing was imported/));
+  });
+
+  // Value: protects=a guest's import never reaches the account signed in to meanwhile, on screen or as plaintext in localStorage;
+  // fails_when=the import runs with the guest's write path after the sign-in: the portfolio id is 'personal' on both sides;
+  // why_new=the test above stays in one account; seam=none; no_claim=how long parsing takes (the file read is held open; unit only)
+  it('imports nothing when a guest signed in meanwhile', async () => {
+    const account = authState.user;
+    authState.user = null;
+    const { result, rerender } = await openPersonal();
+    const buffer = await buildPortfolioWorkbook({
+      facts: [{ date: new Date(2026, 1, 1), idSource: 'Imported', sourceVl: 70, currency: 'EUR' }], refSources: [], goals: [],
+    });
+    const slowFile = deferred();
+    const file = { name: 'balances.xlsx', arrayBuffer: async () => { await slowFile.promise; return buffer; } } as unknown as File;
+    let importing!: Promise<void>;
+    act(() => { importing = result.current.loadFile(file); });
+    authState.user = account;
+    rerender();
+    await waitFor(() => expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([100]));
+    await act(async () => { slowFile.resolve(); await importing; });
+    expect(result.current.data?.facts.map((f) => f.sourceVl)).toEqual([100]);
+    expect(localStorage.getItem('portfolio-data')).toBeNull();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/nothing was imported/));
+  });
+});
+
 describe('Edits that report whether they were kept', () => {
   const goalInput = { name: 'House deposit', targetAmount: 50_000, targetCurrency: 'EUR' as const, targetDate: '2030-01-01' };
 
@@ -1715,6 +1778,23 @@ describe('Edits that report whether they were kept', () => {
       goal = result.current.addGoal(goalInput);
     });
     expect([entry, goal]).toEqual([false, null]);
+  });
+
+  // Value: protects=the entry history can tell a refused change from a saved one, and an unchanged one still counts as kept;
+  // fails_when=updateMeasurement answers nothing, or answers op.changed;
+  // why_new=PortfolioContext.measurements covers what is stored, not what the caller is told; seam=none; no_claim=how the dialog reacts (its own component test)
+  it('reports whether a change to an entry was kept', async () => {
+    const { result } = await openAll();
+    const change = () => {
+      const { date, idSource, sourceVl } = result.current.data!.facts[0];
+      return result.current.updateMeasurement(date, idSource, { sourceVl });
+    };
+    let inAll: unknown;
+    let inPersonal: unknown;
+    act(() => { inAll = change(); });
+    await act(async () => { await result.current.switchPortfolio('personal'); });
+    act(() => { inPersonal = change(); });
+    expect([inAll, inPersonal]).toEqual([false, true]);
   });
 
   // Value: protects=saving an entry identical to the stored one counts as kept, so the composer closes as it always has;

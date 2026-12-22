@@ -199,9 +199,10 @@ export function MeasurementHistoryModal({ open, onOpenChange, idSource }: Measur
           idSource={idSource}
           onClose={() => setEditing(null)}
           onSubmit={(patch) => {
-            updateMeasurement(editing.date, idSource, patch);
+            if (!updateMeasurement(editing.date, idSource, patch)) return false;
             toast.success(`Entry from ${formatDate(editing.date)} updated`);
             setEditing(null);
+            return true;
           }}
         />
       )}
@@ -246,7 +247,8 @@ interface EditMeasurementModalProps {
   row: HistoryRow;
   idSource: string;
   onClose: () => void;
-  onSubmit: (patch: { sourceVl: number; currency: CurrencyCode }) => void;
+  /** Returns false when the change wasn't kept: the form stays open with what was typed. */
+  onSubmit: (patch: { sourceVl: number; currency: CurrencyCode }) => boolean;
 }
 
 function EditMeasurementModal({ row, idSource, onClose, onSubmit }: EditMeasurementModalProps) {
@@ -283,7 +285,9 @@ function EditMeasurementModal({ row, idSource, onClose, onSubmit }: EditMeasurem
       valueInputRef.current?.select();
       return;
     }
-    onSubmit({ sourceVl: parsed, currency });
+    if (!onSubmit({ sourceVl: parsed, currency })) {
+      setError("This change wasn't saved. It's still here, so you can try again.");
+    }
   };
 
   return createPortal(
