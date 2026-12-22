@@ -149,7 +149,7 @@ describe('Excel round-trip: export → parse', () => {
     const buf = await buildPortfolioWorkbook(data);
     const parsed = await parsePortfolioExcel(buf);
     expect(parsed.facts).toHaveLength(1);
-    expect(parsed.refSources).toHaveLength(0);
+    expect(parsed.refSources).toEqual([{ idSource: 'X', volatType: 'Unknown', transferableInDays: false }]);
   });
 
   it('handles a large dataset (1000 fact rows)', async () => {

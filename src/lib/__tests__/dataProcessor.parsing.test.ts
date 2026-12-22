@@ -37,6 +37,17 @@ describe('parsePortfolioExcel — value coercion', () => {
     expect(result.facts).toHaveLength(1);
     expect(result.facts[0].sourceVl).toBe(0);
   });
+
+  // Value: protects=an amount stored as text is imported with its value; fails_when=only Number() reads it, so the row is dropped without a word;
+  // why_new=the tests above use number cells; seam=none; no_claim=rows no number can be read from, which are still skipped
+  it.each([['1234,56', 1234.56], ['1.234,56', 1234.56], ['1234.567', 1234.567], ['-12,5', -12.5]])('reads the text amount %s', async (text, value) => {
+    const buf = await workbookOf(
+      ['facts', [['DATE', 'ID_SOURCE', 'SOURCE_VL'], [new Date(2024, 0, 1), 'Savings', text], [new Date(2024, 0, 1), 'ETF', 1]]],
+      ['ref', REF],
+    );
+    const result = await parsePortfolioExcel(buf);
+    expect(result.facts.map((f) => f.sourceVl)).toEqual([value, 1]);
+  });
 });
 
 describe('parsePortfolioExcel — date parsing', () => {
@@ -128,7 +139,34 @@ describe('parsePortfolioExcel — sheet resolution', () => {
     );
     const result = await parsePortfolioExcel(buf);
     expect(result.facts).toHaveLength(1);
-    expect(result.refSources).toHaveLength(0);
+    expect(result.refSources.map((s) => s.idSource)).toEqual(['Savings']);
+  });
+
+  // Value: protects=every imported source can be seen and edited on Sources; fails_when=sources come from the ref sheet alone;
+  // why_new=the test above looks at the entries only; seam=none; no_claim=how Sources shows them
+  it('adds a source the ref sheet leaves out', async () => {
+    const facts: unknown[][] = [['DATE', 'ID_SOURCE', 'SOURCE_VL'], [new Date(2024, 0, 1), 'Savings', 1], [new Date(2024, 0, 1), 'ETF ', 2], [new Date(2024, 1, 1), 'ETF', 3]];
+    const result = await parsePortfolioExcel(await workbookOf(['facts', facts], ['ref', REF]));
+    expect(result.refSources).toEqual([
+      { idSource: 'Savings', volatType: 'Non-Volatile', transferableInDays: true },
+      { idSource: 'ETF', volatType: 'Unknown', transferableInDays: false },
+    ]);
+  });
+
+  // Value: protects=a volatility left blank, as the template suggests, shows as not set; fails_when=the empty cell is stored as the text "undefined";
+  // why_new=every ref row above has one; seam=none; no_claim=how Sources asks for it
+  it('reads a blank volatility as Unknown', async () => {
+    const facts: unknown[][] = [['DATE', 'ID_SOURCE', 'SOURCE_VL'], [new Date(2024, 0, 1), 'Savings', 1]];
+    const result = await parsePortfolioExcel(await workbookOf(['facts', facts], ['ref', [REF[0], ['Savings', null, true]]]));
+    expect(result.refSources).toEqual([{ idSource: 'Savings', volatType: 'Unknown', transferableInDays: true }]);
+  });
+
+  // Value: protects=rows after a blank line are imported; fails_when=the sheet is read up to its number of filled rows;
+  // why_new=no test had a blank row; seam=none; no_claim=a blank row inside the ref table, which ends it
+  it('reads the rows after a blank one', async () => {
+    const facts: unknown[][] = [['DATE', 'ID_SOURCE', 'SOURCE_VL'], [new Date(2024, 0, 1), 'Savings', 1], [], [new Date(2024, 1, 1), 'Savings', 2]];
+    const result = await parsePortfolioExcel(await workbookOf(['facts', facts], ['ref', REF]));
+    expect(result.facts.map((f) => f.sourceVl)).toEqual([1, 2]);
   });
 
   it('finds sheets by name when facts is not the first sheet (leading "Read me" tab)', async () => {

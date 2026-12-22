@@ -53,6 +53,6 @@ describe('parsePortfolioExcel', () => {
     const buffer = await createTestWorkbook(validFacts, emptyRef);
     const result = await parsePortfolioExcel(buffer);
     expect(result.facts.length).toBeGreaterThan(0);
-    expect(result.refSources).toHaveLength(0);
+    expect(result.refSources.map((s) => s.idSource)).toEqual([...new Set(result.facts.map((f) => f.idSource))]);
   });
 });

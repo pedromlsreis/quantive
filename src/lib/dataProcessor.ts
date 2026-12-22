@@ -7,6 +7,7 @@
 import ExcelJS from 'exceljs';
 import { FactRow, RefSource, PortfolioData } from './types';
 import { coerceCurrency } from './fxConvert';
+import { parseLocalizedNumber } from './utils';
 
 /**
  * Normalize ExcelJS cell values to primitives. ExcelJS returns rich objects
@@ -33,9 +34,9 @@ function cellValue(v: unknown): unknown {
  */
 function sheetToArrays(worksheet: ExcelJS.Worksheet): unknown[][] {
   const out: unknown[][] = [];
-  const lastRow = worksheet.actualRowCount;
-  for (let r = 1; r <= lastRow; r++) {
-    const row = worksheet.getRow(r);
+  // eachRow skips empty rows, hence the padding.
+  worksheet.eachRow((row, r) => {
+    while (out.length < r - 1) out.push([]);
     const cells: unknown[] = [];
     // ExcelJS row.values is 1-indexed (index 0 is metadata); slice it.
     const values = row.values as unknown[];
@@ -43,7 +44,7 @@ function sheetToArrays(worksheet: ExcelJS.Worksheet): unknown[][] {
       cells.push(cellValue(values[c]));
     }
     out.push(cells);
-  }
+  });
   return out;
 }
 
@@ -93,6 +94,12 @@ function parseDate(val: unknown): Date {
  */
 function localDay(d: Date): Date {
   return d.getTime() % 86_400_000 === 0 ? new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : d;
+}
+
+/** An amount cell as a number, or NaN. Text may use a decimal comma, as the template says. */
+function parseAmount(val: unknown): number {
+  const n = Number(val || 0);
+  return isNaN(n) && typeof val === 'string' ? Number(parseLocalizedNumber(val)) : n;
 }
 
 /**
@@ -209,13 +216,13 @@ export async function parsePortfolioExcel(buffer: ArrayBuffer): Promise<Portfoli
     .map(row => ({
       date: parseDate(row['DATE'] || row['date'] || row['Date']),
       idSource: String(row['ID_SOURCE'] || row['id_source'] || ''),
-      sourceVl: Number(row['SOURCE_VL'] || row['source_vl'] || 0),
+      sourceVl: parseAmount(row['SOURCE_VL'] || row['source_vl']),
       currency: coerceCurrency(row['CURRENCY'] ?? row['currency'] ?? row['Currency']),
     }))
     .filter(f => f.idSource && !isNaN(f.sourceVl) && !isNaN(f.date.getTime()));
 
   // Parse ref sheet — prefer one named "ref" (case-insensitive), else fall back
-  // to the second sheet. Returns no refSources if neither yields a match.
+  // to the second sheet.
   const refSheet =
     workbook.worksheets.find(ws => ws.name.toLowerCase() === 'ref') ??
     workbook.worksheets[1];
@@ -227,13 +234,22 @@ export async function parsePortfolioExcel(buffer: ArrayBuffer): Promise<Portfoli
     if (sourcesTable) {
       refSources = extractTableRows(refRows, sourcesTable.headerRow, sourcesTable.colIndices).map(r => ({
         idSource: String(r['ID_SOURCE']).trim(),
-        volatType: String(r['VOLAT_TYPE']).trim(),
+        volatType: String(r['VOLAT_TYPE'] ?? '').trim() || 'Unknown',
         transferableInDays: parseBoolean(r['TRANSFERABLE_IN_DAYS']),
       }));
     }
   }
 
   if (facts.length === 0) throw new Error('No valid fact records found');
+
+  // Sources lists refSources only, so a source without a ref row needs one.
+  const known = new Set(refSources.map((s) => s.idSource));
+  for (const { idSource } of facts) {
+    const name = idSource.trim();
+    if (known.has(name)) continue;
+    known.add(name);
+    refSources.push({ idSource: name, volatType: 'Unknown', transferableInDays: false });
+  }
 
   // Excel import carries no goals; they live only in the encrypted blob.
   return { facts, refSources, goals: [] };
