@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent } from '@testing-library/react';
 
+const { route } = vi.hoisted(() => ({ route: { pathname: '/dashboard' } }));
 vi.mock('react-router-dom', () => ({
   useNavigate: () => vi.fn(),
+  useLocation: () => route,
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -77,6 +79,7 @@ function setup({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  route.pathname = '/dashboard';
 });
 
 describe('Topbar — privacy toggle', () => {
@@ -153,6 +156,19 @@ describe('Topbar — right-aligned action cluster', () => {
   it('leaves the first entry to the empty state when only a goal is stored', () => {
     setup({ data: { facts: [], refSources: [], goals: [{}] } });
     expect(document.querySelector('.q-topbar-add')).toBeNull();
+  });
+
+  // Value: protects=one primary action per screen when the sources have no entries left: every page but Sources shows its first-entry state;
+  // fails_when=the Topbar goes by what's stored alone, so Add entry sits beside Add your first entry, or Sources has no way to add one;
+  // why_new=the tests above have no sources; seam=none; no_claim=the pages' own states (SourcesPage.test.tsx, noEntries.test.tsx; component only)
+  it('offers an entry for sources without any only on Sources', () => {
+    const data = { facts: [], refSources: [{}] };
+    setup({ data });
+    expect(document.querySelector('.q-topbar-add')).toBeNull();
+    cleanup();
+    route.pathname = '/sources';
+    setup({ data });
+    expect(screen.getByRole('button', { name: 'Add entry' })).toBeInTheDocument();
   });
 
   // Value: protects=the Topbar shows no Add entry button in All portfolios, which has no portfolio to add an entry to;
