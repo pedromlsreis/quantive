@@ -131,12 +131,13 @@ jobs:
           BOT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
 
           # Replace the branch only while its last commit is this job's own, so
-          # what a reviewer pushed to the PR stays.
+          # what a reviewer pushed to the PR stays. An amended commit keeps its
+          # author, so the committer counts too.
           TIP=""
           if git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null; then
             git fetch --depth=1 origin "$BRANCH"
             TIP="$(git rev-parse FETCH_HEAD)"
-            if [ "$(git log -1 --format=%ae FETCH_HEAD)" != "$BOT_EMAIL" ]; then
+            if [ "$(git log -1 --format='%ae %ce' FETCH_HEAD)" != "$BOT_EMAIL $BOT_EMAIL" ]; then
               echo "::warning::$BRANCH has someone else's commit on top, so it was left as it is. Merge or delete it to get new fixes."
               exit 0
             fi
