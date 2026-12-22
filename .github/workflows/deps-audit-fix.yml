@@ -48,14 +48,14 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - run: npm ci
-
+      # Everything `propose` commits is made and uploaded before any package code
+      # runs: once installed, a package could change those files.
       - name: Apply non-breaking audit fixes
         # `npm audit fix` exits non-zero whenever advisories remain afterwards —
         # including when the only ones left need --force (which we don't run). The
         # next step decides whether anything actually changed via the git diff, so
         # the exit code carries no signal; swallow it to avoid a spurious failure.
-        run: npm audit fix || true
+        run: npm audit fix --package-lock-only --ignore-scripts || true
 
       - name: Stop early if nothing changed
         id: changed
@@ -66,6 +66,26 @@ jobs:
           else
             echo "result=dirty" >> "$GITHUB_OUTPUT"
           fi
+
+      # The breaking advisories left out above, for the reviewer to see.
+      - name: List remaining advisories
+        if: steps.changed.outputs.result == 'dirty'
+        run: npm audit --package-lock-only 2>&1 | tail -n 40 > remaining-advisories.txt || true
+
+      - uses: actions/upload-artifact@v7
+        if: steps.changed.outputs.result == 'dirty'
+        with:
+          name: audit-fix
+          path: |
+            package.json
+            package-lock.json
+            remaining-advisories.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Install the fixed versions
+        if: steps.changed.outputs.result == 'dirty'
+        run: npm ci
 
       # Same gates ci.yml enforces, so the PR is already verified on arrival.
       - name: Lint
@@ -87,22 +107,6 @@ jobs:
       - name: Size check
         if: steps.changed.outputs.result == 'dirty'
         run: npm run size:check
-
-      # The breaking advisories left out above, for the reviewer to see.
-      - name: List remaining advisories
-        if: steps.changed.outputs.result == 'dirty'
-        run: npm audit 2>&1 | tail -n 40 > remaining-advisories.txt || true
-
-      - uses: actions/upload-artifact@v7
-        if: steps.changed.outputs.result == 'dirty'
-        with:
-          name: audit-fix
-          path: |
-            package.json
-            package-lock.json
-            remaining-advisories.txt
-          if-no-files-found: error
-          retention-days: 7
 
   propose:
     name: Open or update the PR
