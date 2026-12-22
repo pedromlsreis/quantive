@@ -240,6 +240,20 @@ export const REPLACE_DROPPED =
   'The portfolio changed while you were replacing its entries, so they were left as they are. Try again.';
 
 /**
+ * The name an edited entry goes by after the ops that followed the edit, or
+ * null when one of them removed it.
+ */
+function nameAfter({ date, idSource }: { date: Date; idSource: string }, later: readonly PortfolioOp[]): string | null {
+  let name = idSource.trim();
+  for (const op of later) {
+    if (op.type === 'renameSource' && op.from.trim() === name) name = op.to.trim();
+    if (op.type === 'addEntries' && op.date.getTime() === date.getTime()) return null;
+    if (op.type === 'deleteEntry' && op.date.getTime() === date.getTime() && op.idSource.trim() === name) return null;
+  }
+  return name;
+}
+
+/**
  * Applies unsaved ops on top of a newer stored version. Ops that now clash
  * (a rename onto a name someone else took) or whose entry or goal someone else
  * removed are dropped with a message. A
@@ -250,12 +264,21 @@ export function replayOps(data: PortfolioData | null, ops: readonly PortfolioOp[
   let current = data;
   const kept: PortfolioOp[] = [];
   const dropped: string[] = [];
-  for (const op of ops) {
+  for (const [i, pending] of ops.entries()) {
+    let op = pending;
     if (op.type === 'replaceAll') {
       dropped.push(REPLACE_DROPPED);
       continue;
     }
-    const result = applyOp(current, op);
+    let result = applyOp(current, op);
+    if (result.rejection && op.type === 'updateEntry') {
+      // The stored version may already hold the ops after this one, so look for
+      // the entry where they left it before calling it gone.
+      const idSource = nameAfter(op, ops.slice(i + 1));
+      if (idSource === null) continue;
+      op = { ...op, idSource };
+      result = applyOp(current, op);
+    }
     if (result.rejection) {
       dropped.push(result.rejection);
       continue;

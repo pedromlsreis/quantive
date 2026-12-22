@@ -158,6 +158,30 @@ describe('replayOps', () => {
     expect(r.data?.goals[0].name).toBe('Flat');
   });
 
+  // Value: protects=no false "wasn't kept" message for an edit that did land, when its save's answer was lost and the entry was renamed or removed in the same batch;
+  // fails_when=the replay looks for the entry under the name and day it had before those later edits;
+  // why_new=the replays above and the twice-applied ops cover one edit at a time; seam=none; no_claim=when a save's answer is lost (portfolioSync tests)
+  it.each([
+    ['renamed', { type: 'renameSource', from: 'Savings', to: 'Emergency fund' }],
+    ['deleted', { type: 'deleteEntry', date: day(1), idSource: 'Savings' }],
+    ['replaced with its day', { type: 'addEntries', date: day(1), entries: [{ name: 'Cash', value: 5, currency: 'EUR' }] }],
+  ] as [string, PortfolioOp][])('says nothing of a landed edit whose entry was then %s', (_what, then) => {
+    const mine: PortfolioOp[] = [{ type: 'updateEntry', date: day(1), idSource: 'Savings', patch: { sourceVl: 1050 } }, then];
+    const landed = mine.reduce<PortfolioData | null>((data, op) => applyOp(data, op).data, base());
+    const r = replayOps(landed, mine);
+    expect(r.dropped).toEqual([]);
+    expect(values(r.data)).toEqual(values(landed));
+  });
+
+  it('still reports an edit to an entry someone else removed, whatever came after it', () => {
+    const theirs = applyOp(base(), { type: 'deleteEntry', date: day(1), idSource: 'Savings' }).data;
+    const r = replayOps(theirs, [
+      { type: 'updateEntry', date: day(1), idSource: 'Savings', patch: { sourceVl: 1050 } },
+      { type: 'renameSource', from: 'Savings', to: 'Emergency fund' },
+    ]);
+    expect(r.dropped).toEqual([expect.stringMatching(/no longer there/)]);
+  });
+
   it('drops a replace-everything op rather than wiping the other edits', () => {
     const r = replayOps(base(), [{ type: 'replaceAll', data: { facts: [], refSources: [], goals: [] } }]);
     expect(r.dropped).toEqual([REPLACE_DROPPED]);
